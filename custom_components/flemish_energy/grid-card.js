@@ -16,6 +16,68 @@ function summarize(days, gas = false) {
   return totals;
 }
 
+// February 2026 ENGIE Easy Vast residential tariff card, Fluvius Zenne-Dijle.
+const billTariff = {
+  start: "2026-02-01",
+  end: "2026-12-31",
+  electricity: { day: .1625722, night: .1315036, export: .01732, certificates: .01582,
+    network: .0587156, capacity: 59.4902, networkCap: .3472738,
+    contribution: .0020417, excise: .0503288, supplierFixed: 69, metering: 18.92 },
+  gas: { energy: .048601, contribution: .0010577, exciseLow: .0087238, exciseHigh: .0096229,
+    supplierFixed: 55, metering: 18.92 },
+};
+
+function estimateBill({ electricity, gas }, peaks, annualGas, fund) {
+  const gasDays = new Map(gas.slice(-30).map(day => [day.date, day.usage[0]]));
+  const days = electricity.slice(-30).filter(({date, usage}) =>
+    date >= billTariff.start && date <= billTariff.end &&
+    usage.length === 4 && usage.every(Number.isFinite) && Number.isFinite(gasDays.get(date)));
+  const latest = days.at(-1)?.date.slice(0, 7);
+  const months = Object.entries(peaks).filter(([month, kw]) =>
+    month <= latest && Number.isFinite(kw)).sort(([a], [b]) => a.localeCompare(b)).slice(-12);
+  if (!days.length || !months.length) return null;
+
+  const sums = [0, 0, 0, 0];
+  let gasKwh = 0;
+  let fundCharge = 0;
+  for (const { date, usage } of days) {
+    usage.forEach((value, i) => { sums[i] += value; });
+    gasKwh += gasDays.get(date);
+    const [year, month] = date.split("-").map(Number);
+    fundCharge += fund / new Date(Date.UTC(year, month, 0)).getUTCDate();
+  }
+  const [day, night, dayExport, nightExport] = sums;
+  const kwh = day + night;
+  const factor = days.length / 365;
+  const e = billTariff.electricity;
+  const g = billTariff.gas;
+  const averagePeak = months.reduce((total, [, kw]) => total + Math.max(2.5, kw), 0) / months.length;
+  const network = kwh * e.network;
+  const capacity = averagePeak * e.capacity * factor;
+  const capCredit = Math.max(0, network + capacity - kwh * e.networkCap);
+  const electricityRows = [
+    ["Energy and green certificates", day * e.day + night * e.night + kwh * e.certificates],
+    ["Usage-based network charge", network],
+    ["Capacity tariff", capacity],
+    ["Network tariff cap adjustment", -capCredit],
+    ["Supplier and metering fees", (e.supplierFixed + e.metering) * factor],
+    ["Levies and energy fund", (e.contribution + e.excise) * kwh + fundCharge],
+    ["Export compensation", -(dayExport + nightExport) * e.export],
+  ];
+  const [gasNetworkFixed, gasNetworkRate] = annualGas <= 5000 ? [18.40, .02602] :
+    annualGas <= 150000 ? [97.72, .01017] : [660.65, .00641];
+  const lowShare = Math.min(1, 12000 / annualGas);
+  const gasRows = [
+    ["Energy", gasKwh * g.energy],
+    ["Network charge", gasNetworkFixed * factor + gasNetworkRate * gasKwh],
+    ["Supplier and metering fees", (g.supplierFixed + g.metering) * factor],
+    ["Levies", gasKwh * (g.contribution + g.exciseLow * lowShare + g.exciseHigh * (1 - lowShare))],
+  ];
+  const sum = rows => rows.reduce((total, [, amount]) => total + amount, 0);
+  return { days: days.length, latest: days.at(-1).date, averagePeak, months: months.length,
+    electricityRows, gasRows, electricity: sum(electricityRows), gas: sum(gasRows) };
+}
+
 class FlemishEnergyGridCard extends HTMLElement {
   constructor() {
     super();
@@ -36,6 +98,62 @@ class FlemishEnergyGridCard extends HTMLElement {
     if (state === this.peakState) return;
     this.peakState = state;
     this.render();
+  }
+
+  renderBill() {
+    const key = "flemish-energy-bill-easy-vast-2026";
+    const settings = JSON.parse(localStorage.getItem(key) ?? "null");
+    const money = new Intl.NumberFormat(undefined, { style: "currency", currency: "EUR" });
+    const peaks = this.peakState?.attributes?.monthly_peaks_kw ?? {};
+    const result = settings ? estimateBill(this.config.bill, peaks, settings.annualGas, settings.fund) : null;
+    const details = rows => rows.filter(([, amount]) => amount !== 0)
+      .map(([label, amount]) => `<div><span>${label}</span><span>${money.format(amount)}</span></div>`).join("");
+    this.shadowRoot.innerHTML = `
+      <style>
+        section { padding: 16px; }
+        form { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+        label { display: grid; gap: 4px; }
+        details { margin: 10px 0; }
+        details div { display: flex; justify-content: space-between; gap: 12px; }
+        .total { font-size: 1.5em; }
+      </style>
+      <ha-card><section>
+        <strong>Total bill estimate</strong>
+        <p>ENGIE Easy Vast · February 2026 · Fluvius Zenne-Dijle · Digital meter · VAT included</p>
+        <form>
+          <label>Estimated annual gas usage (kWh)
+            <input name="annualGas" type="number" min="1" max="1000000" required>
+          </label>
+          <label>Flemish energy fund
+            <select name="fund"><option value="0">Residence at supply address</option>
+              <option value="10.07">No residence at supply address</option></select>
+          </label>
+          <button type="submit">Use this tariff</button>
+        </form>
+        ${result ? `
+          <p class="total"><b>${money.format(result.electricity + result.gas)}</b></p>
+          <p>${result.days} of 30 days included through ${result.latest}. Both meters must have complete readings.</p>
+          <details><summary>Electricity after export compensation · ${money.format(result.electricity)}</summary>
+            ${details(result.electricityRows)}
+            <p>Estimated billed peak ${result.averagePeak.toFixed(3)} kW from ${result.months} published months.</p>
+          </details>
+          <details><summary>Gas · ${money.format(result.gas)}</summary>${details(result.gasRows)}</details>
+          <p>Annual fees are prorated. Assumes annual electricity import up to 20,000 kWh.
+            Welcome discounts, advances and account adjustments are excluded.</p>
+        ` : `<p>${settings ? "Waiting for complete meter readings and a published monthly peak." :
+          "Select this tariff only if it matches your contract and network area."}</p>`}
+      </section></ha-card>`;
+    const form = this.shadowRoot.querySelector("form");
+    form.elements.annualGas.value = settings?.annualGas ?? "";
+    form.elements.fund.value = settings?.fund ?? 0;
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      localStorage.setItem(key, JSON.stringify({
+        annualGas: Number(form.elements.annualGas.value),
+        fund: Number(form.elements.fund.value),
+      }));
+      this.renderBill();
+    });
   }
 
   renderPeak() {
@@ -96,6 +214,10 @@ class FlemishEnergyGridCard extends HTMLElement {
   }
 
   render() {
+    if (this.config.bill) {
+      this.renderBill();
+      return;
+    }
     if (this.config.peak_entity) {
       this.renderPeak();
       return;

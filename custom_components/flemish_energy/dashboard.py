@@ -106,13 +106,28 @@ class EnergyCostsDashboard(LovelaceConfig):
                     other_estimates.append(entity_id)
 
         sections = []
-        if electricity:
+        electricity_cards = await self._async_electricity_cards(electricity) if electricity else []
+        gas_cards = await self._async_gas_cards()
+        grid = [card for card in electricity_cards if "days" in card]
+        peaks = [card["peak_entity"] for card in electricity_cards if "peak_entity" in card]
+        if len(grid) == len(peaks) == len(gas_cards) == 1 and len(electricity) == 1:
+            sections.append({
+                "type": "grid", "column_span": 2,
+                "cards": [{
+                    "type": "custom:flemish-energy-grid-card",
+                    "title": "Total bill estimate",
+                    "bill": {"electricity": grid[0]["days"], "gas": gas_cards[0]["days"]},
+                    "peak_entity": peaks[0],
+                    "grid_options": {"columns": "full"},
+                }],
+            })
+        if electricity_cards:
             sections.append({
                 "type": "grid",
                 "column_span": 2,
-                "cards": await self._async_electricity_cards(electricity),
+                "cards": electricity_cards,
             })
-        if gas_cards := await self._async_gas_cards():
+        if gas_cards:
             sections.append({"type": "grid", "column_span": 2, "cards": gas_cards})
         if charts:
             sections.append({

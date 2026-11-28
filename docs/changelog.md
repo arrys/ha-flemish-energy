@@ -1,5 +1,9 @@
 # Release notes
 
+## v0.4.17
+
+- Adds an opt-in total bill estimate for the February 2026 ENGIE Easy Vast tariff and Fluvius Zenne-Dijle, with an itemized breakdown for electricity and gas.
+
 ## v0.4.16
 
 - Replaces the monthly electricity peak table with a 12-month Fluvius bar chart.

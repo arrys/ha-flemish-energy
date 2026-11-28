@@ -20,7 +20,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     await hass.http.async_register_static_paths([
         StaticPathConfig(url, str(Path(__file__).with_name("grid-card.js")), False)
     ])
-    add_extra_js_url(hass, f"{url}?v=0.4.16")
+    add_extra_js_url(hass, f"{url}?v=0.4.17")
     return True
 
 
