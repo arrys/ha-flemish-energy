@@ -2,7 +2,7 @@
 
 import json
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -16,7 +16,6 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.json import cached_json_fragment
-from homeassistant.helpers.storage import Store
 
 from .const import DOMAIN, ENTRY_KIND, FLUVIUS_METER, PIDPA_METER, PRICE, STATISTIC, WATER_SENSOR
 from .cost_history import daily_tariff_rates, electricity_history, gas_history
@@ -139,33 +138,6 @@ class EnergyCostsDashboard(LovelaceConfig):
             })
         if gas_cards:
             sections.append({"type": "grid", "column_span": 2, "cards": gas_cards})
-        report = await Store(self.hass, 1, f"{DOMAIN}.engie_history_report").async_load()
-        if report:
-            end = (datetime.fromisoformat(report["end_exclusive"]) - timedelta(days=1)).date()
-            lines = [f"{report['start']} to {end.isoformat()}",
-                     "", "| Source | Compared days | ENGIE / Fluvius (kWh) | ENGIE cost |",
-                     "| --- | ---: | ---: | ---: |"]
-            names = {"import": "Electricity import", "export": "Electricity export", "gas": "Gas"}
-            available = False
-            for meter in report["meters"]:
-                for stream, row in meter["streams"].items():
-                    kwh = "—"
-                    if row["matched_days"]:
-                        difference = row["engie_kwh"] - row["fluvius_kwh"]
-                        kwh = f"{row['engie_kwh']:.2f} / {row['fluvius_kwh']:.2f} ({difference:+.2f})"
-                        available = True
-                    cost = "—" if row["reported_eur"] is None else f"€{row['reported_eur']:.2f}"
-                    available |= row["reported_eur"] is not None
-                    lines.append(f"| {names[stream]} | {row['matched_days']} | {kwh} | {cost} |")
-            if not available:
-                lines = [lines[0], "", "ENGIE provided no complete data to compare for this period."]
-            if available:
-                lines += ["", "Parentheses show ENGIE minus Fluvius. Gas is compared only over identical timestamps."]
-            lines += ["", "Bill totals use Fluvius readings."]
-            sections.append({"type": "grid", "column_span": 2, "cards": [{
-                "type": "markdown", "title": "ENGIE history comparison",
-                "content": "\n".join(lines), "grid_options": {"columns": "full"},
-            }]})
         if charts:
             sections.append({
                 "type": "grid",

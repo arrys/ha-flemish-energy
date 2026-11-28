@@ -27,9 +27,9 @@ const billTariff = {
     supplierFixed: 55, metering: 18.92 },
 };
 
-function estimateBill({ electricity, gas }, peaks, annualGas, fund, period = "") {
+function estimateBill({ electricity, gas }, peaks, annualGas, fund, period) {
   const gasDays = new Map(gas.map(day => [day.date, day.usage[0]]));
-  const selected = period ? electricity.filter(day => day.date.startsWith(period)) : electricity.slice(-30);
+  const selected = electricity.filter(day => day.date.startsWith(period));
   const inTariff = selected.filter(({date}) => date >= billTariff.start && date <= billTariff.end);
   const electricityDays = inTariff.filter(({usage}) => usage.length === 4 && usage.every(Number.isFinite));
   const gasCount = inTariff.filter(({date}) => Number.isFinite(gasDays.get(date))).length;
@@ -84,16 +84,13 @@ function estimateBill({ electricity, gas }, peaks, annualGas, fund, period = "")
     electricityRows, gasRows, electricity: sum(electricityRows), gas: sum(gasRows) };
 }
 
-function forecastBill(bill, peaks, annualGas, fund, month, next30 = false) {
+function forecastBill(bill, peaks, annualGas, fund, month) {
   const period = month ?? billTariff.end.slice(0, 4);
   const current = estimateBill(bill, peaks, annualGas, fund, period);
   const monthEnd = month ? new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)), 0))
     .toISOString().slice(0, 10) : billTariff.end;
   if (!current) return null;
-  const horizon = new Date(current.latest + "T00:00:00Z");
-  horizon.setUTCDate(horizon.getUTCDate() + 30);
-  const requestedEnd = next30 ? horizon.toISOString().slice(0, 10) : monthEnd;
-  const end = requestedEnd < billTariff.end ? requestedEnd : billTariff.end;
+  const end = monthEnd < billTariff.end ? monthEnd : billTariff.end;
   if (current.latest >= end) return null;
 
   const projected = { electricity: [...bill.electricity], gas: [...bill.gas] };
@@ -128,7 +125,6 @@ function forecastBill(bill, peaks, annualGas, fund, month, next30 = false) {
     }
     // Remove unavailable rows replaced by projections and retain chronological order.
     projected[fuel] = [...new Map(projected[fuel].map(day => [day.date, day])).values()]
-      .filter(({date}) => !next30 || (date > current.latest && date <= end))
       .sort((a, b) => a.date.localeCompare(b.date));
   }
   const total = estimateBill(projected, peaks, annualGas, fund, period);
@@ -141,6 +137,19 @@ const localDate = new Intl.DateTimeFormat("en-CA", {
 const intervalTime = new Intl.DateTimeFormat(undefined, {
   timeZone: "Europe/Brussels", hour: "2-digit", minute: "2-digit", timeZoneName: "shortOffset",
 });
+
+function usagePrice(fuel, usage, annualGas) {
+  if (!usage || !usage.every(Number.isFinite)) return null;
+  const e = billTariff.electricity;
+  const g = billTariff.gas;
+  const [day, night, dayExport, nightExport] = usage;
+  const gasNetwork = annualGas <= 5000 ? .02602 : annualGas <= 150000 ? .01017 : .00641;
+  const lowShare = annualGas <= 12000 ? 1 : 12000 / annualGas;
+  return fuel === "electricity"
+    ? day * e.day + night * e.night + (day + night) *
+      (e.certificates + e.network + e.contribution + e.excise - .044) - (dayExport + nightExport) * e.export
+    : day * (g.energy + gasNetwork + g.contribution + g.exciseLow * lowShare + g.exciseHigh * (1 - lowShare) - .0133);
+}
 
 function usageCosts(bill, annualGas, resolution, date) {
   const minutes = resolution === "quarter" ? 15 : 60;
@@ -156,15 +165,7 @@ function usageCosts(bill, annualGas, resolution, date) {
       if (dateKey !== date || dateKey < billTariff.start || dateKey > billTariff.end) continue;
       const slot = Math.floor(instant / (minutes * 60000)) * minutes * 60000;
       if (!slots.has(slot)) slots.set(slot, { electricity: [], gas: [] });
-      const e = billTariff.electricity;
-      const g = billTariff.gas;
-      const [day, night, dayExport, nightExport] = usage;
-      const gasNetwork = annualGas <= 5000 ? .02602 : annualGas <= 150000 ? .01017 : .00641;
-      const lowShare = annualGas <= 12000 ? 1 : 12000 / annualGas;
-      const cost = fuel === "electricity"
-        ? day * e.day + night * e.night + (day + night) *
-          (e.certificates + e.network + e.contribution + e.excise - .044) - (dayExport + nightExport) * e.export
-        : day * (g.energy + gasNetwork + g.contribution + g.exciseLow * lowShare + g.exciseHigh * (1 - lowShare) - .0133);
+      const cost = usagePrice(fuel, usage, annualGas);
       slots.get(slot)[fuel].push(cost);
     }
   }
@@ -203,24 +204,41 @@ class FlemishEnergyGridCard extends HTMLElement {
     const money = new Intl.NumberFormat(undefined, { style: "currency", currency: "EUR" });
     const peaks = this.peakState?.attributes?.monthly_peaks_kw ?? {};
     const bill = this.config.bill;
-    const view = this.billView ?? "rolling";
-    const subdaily = view === "hour" || view === "quarter";
-    const periods = [...new Set(bill.electricity.filter(({date, usage}) =>
-      date >= billTariff.start && date <= billTariff.end && usage.every(Number.isFinite)
-    ).map(({date}) => date.slice(0, view === "year" ? 4 : 7)))].reverse();
+    const inTariff = date => date >= billTariff.start && date <= billTariff.end;
+    const dayOptions = [...new Set([...bill.electricity, ...bill.gas]
+      .filter(({date, usage}) => inTariff(date) && usage.every(Number.isFinite))
+      .map(({date}) => date))].sort().reverse();
     const intervalDates = [...new Set([...bill.electricity_intervals, ...bill.gas_intervals]
-      .map(({start}) => localDate.format(new Date(start))).filter(date =>
-        date >= billTariff.start && date <= billTariff.end))].sort().reverse();
-    const options = subdaily ? intervalDates : periods;
+      .map(({start}) => localDate.format(new Date(start))).filter(inTariff))].sort().reverse();
+    const annualGas = settings?.annualGas ?? 0;
+    const choices = {
+      year: [...new Set(dayOptions.map(date => date.slice(0, 4)))],
+      month: [...new Set(dayOptions.map(date => date.slice(0, 7)))],
+      day: dayOptions,
+      hour: intervalDates.filter(date => usageCosts(bill, annualGas, "hour", date)
+        .some(row => row.electricity != null || row.gas != null)),
+      quarter: intervalDates.filter(date => usageCosts(bill, annualGas, "quarter", date)
+        .some(row => row.electricity != null)),
+    };
+    const view = choices[this.billView]?.length ? this.billView : "year";
+    const subdaily = view === "hour" || view === "quarter";
+    const options = choices[view];
     const selection = options.includes(this.billSelection) ? this.billSelection : options[0];
-    const result = settings && !subdaily ? estimateBill(bill, peaks, settings.annualGas, settings.fund,
-      view === "rolling" ? "" : selection ?? "unavailable") : null;
-    const month = view === "month" ? selection : undefined;
-    const forecast = result && (view === "rolling" || view === "year" || month === periods[0])
-      ? forecastBill(bill, peaks, settings.annualGas, settings.fund, month, view === "rolling") : null;
-    const intervals = settings && subdaily ? usageCosts(bill, settings.annualGas, view, selection) : [];
-    const expected = view === "year" ? (Number(selection) % 4 === 0 ? 366 : 365) :
-      view === "month" && selection ? new Date(Date.UTC(Number(selection.slice(0, 4)), Number(selection.slice(5)), 0)).getUTCDate() : 30;
+    const result = settings && (view === "year" || view === "month") && selection
+      ? estimateBill(bill, peaks, annualGas, settings.fund, selection) : null;
+    const forecast = result && choices[view][0] === selection
+      ? forecastBill(bill, peaks, annualGas, settings.fund, view === "month" ? selection : undefined) : null;
+    const daily = settings && view === "day" && selection ? {
+      electricity: usagePrice("electricity", bill.electricity.find(day => day.date === selection)?.usage, annualGas),
+      gas: usagePrice("gas", bill.gas.find(day => day.date === selection)?.usage, annualGas),
+    } : null;
+    const intervals = settings && subdaily ? usageCosts(bill, annualGas, view, selection) : [];
+    const showGasHours = view === "hour" && intervals.some(row => row.gas != null);
+    const showElectricHours = intervals.some(row => row.electricity != null);
+    const expected = selection ? view === "year"
+      ? (Date.UTC(Number(selection) + 1, 0, 1) - Date.UTC(Number(selection), 0, 1)) / 86400000
+      : new Date(Date.UTC(Number(selection.slice(0, 4)), Number(selection.slice(5)), 0)).getUTCDate() : 0;
+    const amount = value => value == null ? "—" : money.format(value);
     const details = rows => rows.filter(([, amount]) => amount !== 0)
       .map(([label, amount]) => `<div><span>${label}</span><span>${money.format(amount)}</span></div>`).join("");
     this.shadowRoot.innerHTML = `
@@ -253,9 +271,10 @@ class FlemishEnergyGridCard extends HTMLElement {
         <header><strong>Total bill estimate</strong><span class="muted">VAT included</span></header>
         <p class="muted">ENGIE Easy Vast · February 2026 · Fluvius Zenne-Dijle</p>
         ${settings ? `<nav aria-label="Cost periods">
-          ${Object.entries({rolling:"30 days",month:"Month",year:"Year",hour:"Hour",quarter:"15 minutes"})
+          ${Object.entries({year:"Year",month:"Month",day:"Day",hour:"Hour",quarter:"15 minutes"})
+            .filter(([value]) => choices[value].length)
             .map(([value, label]) => `<button type="button" data-view="${value}" aria-pressed="${view === value}">${label}</button>`).join("")}
-          ${view === "rolling" ? "" : `<select class="period" aria-label="Select period">${options.map(period =>
+          ${!options.length ? "" : `<select class="period" aria-label="Select period">${options.map(period =>
             `<option ${period === selection ? "selected" : ""}>${period}</option>`).join("")}</select>`}
         </nav>` : ""}
         ${result ? `
@@ -265,12 +284,10 @@ class FlemishEnergyGridCard extends HTMLElement {
               ["Electricity", result.electricity, forecast?.electricity],
               ["Gas", result.gas, forecast?.gas],
             ].map(([name, actual, projected]) => `<div><dt>${name}</dt><dd>${money.format(actual)}
-              ${projected != null ? `<small>${money.format(projected)} · ${view === "rolling" ? "Upcoming usage forecast" : "Forecast through " + forecast.end}</small>` : ""}
+              ${projected != null ? `<small>${money.format(projected)} · Forecast through ${forecast.end}</small>` : ""}
             </dd></div>`).join("")}
           </dl>
-          ${forecast ? `<p class="muted">${view === "rolling"
-            ? `Forecast covers ${forecast.forecastDays} upcoming days, ${forecast.start} through ${forecast.end}.`
-            : `Forecast adds ${forecast.forecastDays} days after the latest shared reading.`}
+          ${forecast ? `<p class="muted">Forecast adds ${forecast.forecastDays} days after the latest shared reading.
             ${forecast.seasonality.length ? `Uses comparable prior-year readings where available for ${forecast.seasonality.join(" and ")}.` : "Comparable prior-year usage was unavailable."}
             Remaining projected days use recent usage. Past gaps are excluded. The capacity charge uses published peaks.</p>` : ""}
           <p class="muted">${result.days} of ${expected} complete days through ${result.latest}. Electricity: ${result.electricityDays} days available. Gas: ${result.gasDays} days available.</p>
@@ -295,14 +312,22 @@ class FlemishEnergyGridCard extends HTMLElement {
           <details><summary>Gas breakdown</summary>${details(result.gasRows)}</details>
           <p>Annual fees are prorated. Assumes annual electricity import up to 20,000 kWh.
             Welcome discounts are estimated and the fixed-fee discounts are prorated. Advances and account adjustments are excluded.</p>
+        ` : daily ? `
+          <dl class="totals">
+            <div><dt>Combined usage</dt><dd>${amount(daily.electricity == null || daily.gas == null
+              ? null : daily.electricity + daily.gas)}</dd></div>
+            <div><dt>Electricity</dt><dd>${amount(daily.electricity)}</dd></div>
+            <div><dt>Gas</dt><dd>${amount(daily.gas)}</dd></div>
+          </dl>
+          <p class="muted">Daily usage after discounts. Gas days start at 06:00. Fixed fees and capacity are included in Month and Year.</p>
         ` : settings && subdaily ? `
           <p>Usage charges after welcome discounts. Only recent published intervals are shown. Fixed fees and capacity are in the bill totals.
             ${view === "quarter" ? "Gas is published hourly." : ""}</p>
           ${intervals.length ? `<div class="intervals"><table>
-            <thead><tr><th>Brussels time</th><th>Electricity</th>${view === "hour" ? "<th>Gas</th>" : ""}</tr></thead>
+            <thead><tr><th>Brussels time</th>${showElectricHours ? "<th>Electricity</th>" : ""}${showGasHours ? "<th>Gas</th>" : ""}</tr></thead>
             <tbody>${intervals.map(row => `<tr><td>${intervalTime.format(row.time)}</td>
-              <td>${row.electricity == null ? "—" : money.format(row.electricity)}</td>
-              ${view === "hour" ? `<td>${row.gas == null ? "—" : money.format(row.gas)}</td>` : ""}</tr>`).join("")}</tbody>
+              ${showElectricHours ? `<td>${amount(row.electricity)}</td>` : ""}
+              ${showGasHours ? `<td>${amount(row.gas)}</td>` : ""}</tr>`).join("")}</tbody>
           </table></div>` : "<p>No published intervals for this day.</p>"}
         ` : `<p>${settings ? "Waiting for complete meter readings and a published monthly peak." :
           "Select this tariff only if it matches your contract and network area."}</p>`}

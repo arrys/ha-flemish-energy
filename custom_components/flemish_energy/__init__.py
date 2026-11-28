@@ -22,7 +22,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     await hass.http.async_register_static_paths([
         StaticPathConfig(url, str(Path(__file__).with_name("grid-card.js")), False)
     ])
-    add_extra_js_url(hass, f"{url}?v=0.4.30")
+    add_extra_js_url(hass, f"{url}?v=0.4.31")
 
     async def async_read_bill_history(call: ServiceCall) -> dict:
         user_id = call.context.user_id
@@ -42,9 +42,6 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
                 "electricity": card["bill"]["electricity"],
                 "gas": card["bill"]["gas"],
                 "peaks": peak.attributes.get("monthly_peaks_kw", {}) if peak else {},
-                "engie_comparison": next(
-                    (item["content"] for item in cards if item.get("title") == "ENGIE history comparison"), None
-                ),
             }
         return {}
 

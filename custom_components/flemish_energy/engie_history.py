@@ -141,7 +141,6 @@ def matched_groups(hass):
 
 def async_register_engie_history(hass):
     store = Store(hass, 1, f"{DOMAIN}.engie_history")
-    report_store = Store(hass, 1, f"{DOMAIN}.engie_history_report")
     lock = Lock()
 
     async def async_import(call):
@@ -201,7 +200,6 @@ def async_register_engie_history(hass):
                       "source_rows": source_rows, "actual_rows": accepted_rows, "partial_rows": partial_rows,
                       "resolution": "daily" if daily else "hourly"}
             await store.async_save(data)
-            await report_store.async_save(report)
         return report
 
     hass.services.async_register(

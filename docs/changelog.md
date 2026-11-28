@@ -1,5 +1,9 @@
 # Release notes
 
+## v0.4.31
+
+- Removes the ENGIE comparison panel and replaces the rolling bill view with calendar periods and available meter intervals.
+
 ## v0.4.30
 
 - Exposes supplier gas comparison windows and rendered comparison content in administrator diagnostics.
