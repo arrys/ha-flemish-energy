@@ -1,5 +1,9 @@
 # Release notes
 
+## v0.4.28
+
+- Checks daily ENGIE history as well as hourly readings and consolidates the results into one dashboard comparison.
+
 ## v0.4.27
 
 - Reports partial supplier data separately and excludes it from exact meter comparisons.

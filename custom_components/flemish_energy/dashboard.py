@@ -2,7 +2,7 @@
 
 import json
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -141,20 +141,24 @@ class EnergyCostsDashboard(LovelaceConfig):
             sections.append({"type": "grid", "column_span": 2, "cards": gas_cards})
         report = await Store(self.hass, 1, f"{DOMAIN}.engie_history_report").async_load()
         if report:
-            lines = [
-                f"Imported {report['start']} through {report['end_exclusive']} (end excluded).",
-                "",
-                "| Stream | Matched days | ENGIE kWh | Fluvius kWh | ENGIE reported € |",
-                "| --- | ---: | ---: | ---: | ---: |",
-            ]
-            if report.get("actual_rows") == 0:
-                lines[0] += " ENGIE supplied no actual hourly usage or costs for this range."
+            end = (datetime.fromisoformat(report["end_exclusive"]) - timedelta(days=1)).date()
+            lines = [f"{report['start']} to {end.isoformat()}",
+                     "", "| Source | Compared days | ENGIE / Fluvius (kWh) | ENGIE cost |",
+                     "| --- | ---: | ---: | ---: |"]
+            names = {"import": "Electricity import", "export": "Electricity export", "gas": "Gas"}
+            available = False
             for meter in report["meters"]:
                 for stream, row in meter["streams"].items():
-                    values = [row[key] for key in ("engie_kwh", "fluvius_kwh", "reported_eur")]
-                    columns = " | ".join(f"{value:.2f}" if value is not None else "—" for value in values)
-                    lines.append(f"| {stream.title()} · …{meter['meter_suffix']} | {row['matched_days']} | {columns} |")
-            lines += ["", "ENGIE costs are shown separately for comparison. Bill totals use Fluvius usage."]
+                    kwh = "—"
+                    if row["matched_days"]:
+                        kwh = f"{row['engie_kwh']:.2f} / {row['fluvius_kwh']:.2f}"
+                        available = True
+                    cost = "—" if row["reported_eur"] is None else f"€{row['reported_eur']:.2f}"
+                    available |= row["reported_eur"] is not None
+                    lines.append(f"| {names[stream]} | {row['matched_days']} | {kwh} | {cost} |")
+            if not available:
+                lines = [lines[0], "", "ENGIE provided no complete data to compare for this period."]
+            lines += ["", "Bill totals use Fluvius readings."]
             sections.append({"type": "grid", "column_span": 2, "cards": [{
                 "type": "markdown", "title": "ENGIE history comparison",
                 "content": "\n".join(lines), "grid_options": {"columns": "full"},
