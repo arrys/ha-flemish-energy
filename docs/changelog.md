@@ -1,5 +1,9 @@
 # Release notes
 
+## v0.4.26
+
+- Reports ENGIE source and actual row counts and requests historical agreement data without importing simulated readings.
+
 ## v0.4.25
 
 - Adds the administrator action `flemish_energy.import_engie_history` to import supplier hours and reported amounts for matching meters. The end date is exclusive. ENGIE readings are stored separately from the Fluvius billing ledger.

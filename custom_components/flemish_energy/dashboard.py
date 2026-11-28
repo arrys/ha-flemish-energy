@@ -147,6 +147,8 @@ class EnergyCostsDashboard(LovelaceConfig):
                 "| Stream | Matched days | ENGIE kWh | Fluvius kWh | ENGIE reported € |",
                 "| --- | ---: | ---: | ---: | ---: |",
             ]
+            if report.get("actual_rows") == 0:
+                lines[0] += " ENGIE supplied no actual hourly usage or costs for this range."
             for meter in report["meters"]:
                 for stream, row in meter["streams"].items():
                     values = [row[key] for key in ("engie_kwh", "fluvius_kwh", "reported_eur")]

@@ -126,15 +126,23 @@ def async_register_engie_history(hass):
         async with lock:
             data = await store.async_load() or {}
             result = []
+            source_rows = accepted_rows = 0
             for (_, ban), (client, links) in groups.items():
                 for i in range(0, (end - start).days, 30):
                     left = start + timedelta(days=i)
                     right = min(end, left + timedelta(days=30))
                     try:
-                        response = await client.async_get_usage_details(ban, left, right)
+                        # ENGIE can omit older agreements unless simulations are requested.
+                        # Only actual energy and cost fields are read below.
+                        response = await client.async_get_usage_details(
+                            ban, left, right, include_simulation=True
+                        )
                     except EngieBeError as err:
                         raise ServiceValidationError("ENGIE could not supply historical usage") from err
+                    source_rows += len(response.items)
                     rows = dict(supplier_hours(response.items, boundary(left), boundary(right)))
+                    accepted_rows += sum(any(value is not None for stream in row.values() for value in stream)
+                                         for row in rows.values())
                     for ean, fuel, _ in links:
                         stored = data.setdefault(ean, {})
                         for stream in STREAMS[fuel]:
@@ -147,7 +155,8 @@ def async_register_engie_history(hass):
                         stream: compare(ledger, data[ean][stream], stream, start, end)
                         for stream in STREAMS[fuel]
                     }})
-            report = {"start": start.isoformat(), "end_exclusive": end.isoformat(), "meters": result}
+            report = {"start": start.isoformat(), "end_exclusive": end.isoformat(), "meters": result,
+                      "source_rows": source_rows, "actual_rows": accepted_rows}
             await store.async_save(data)
             await report_store.async_save(report)
         return report
