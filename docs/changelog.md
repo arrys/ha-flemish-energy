@@ -1,5 +1,10 @@
 # Release notes
 
+## v0.4.10
+
+- Charts 30 days of day and night import costs and export compensation with gaps for incomplete readings.
+- Adds a Grid totals view that groups day and night consumption and injection.
+
 ## v0.4.9
 
 - Shows 30 days of day and night import costs and export compensation, using the Fluvius ledger to leave gaps for incomplete days.
