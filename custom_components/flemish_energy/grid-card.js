@@ -131,13 +131,6 @@ function forecastBill(bill, peaks, annualGas, fund, month) {
   return { ...total, start: forecastDays[0], end, forecastDays: forecastDays.length, seasonality: [...seasonality] };
 }
 
-const localDate = new Intl.DateTimeFormat("en-CA", {
-  timeZone: "Europe/Brussels", year: "numeric", month: "2-digit", day: "2-digit",
-});
-const intervalTime = new Intl.DateTimeFormat(undefined, {
-  timeZone: "Europe/Brussels", hour: "2-digit", minute: "2-digit", timeZoneName: "shortOffset",
-});
-
 function usagePrice(fuel, usage, annualGas) {
   if (!usage || !usage.every(Number.isFinite)) return null;
   const e = billTariff.electricity;
@@ -151,29 +144,17 @@ function usagePrice(fuel, usage, annualGas) {
     : day * (g.energy + gasNetwork + g.contribution + g.exciseLow * lowShare + g.exciseHigh * (1 - lowShare) - .0133);
 }
 
-function usageCosts(bill, annualGas, resolution, date) {
-  const minutes = resolution === "quarter" ? 15 : 60;
-  const slots = new Map();
-  for (const [fuel, intervals, native] of [
-    ["electricity", bill.electricity_intervals, 15],
-    ["gas", minutes === 60 ? bill.gas_intervals : [], 60],
-  ]) {
-    for (const { start, end, usage } of intervals) {
-      const instant = Date.parse(start);
-      if ((Date.parse(end) - instant) / 60000 !== native || !usage.every(Number.isFinite)) continue;
-      const dateKey = localDate.format(new Date(instant));
-      if (dateKey !== date || dateKey < billTariff.start || dateKey > billTariff.end) continue;
-      const slot = Math.floor(instant / (minutes * 60000)) * minutes * 60000;
-      if (!slots.has(slot)) slots.set(slot, { electricity: [], gas: [] });
-      const cost = usagePrice(fuel, usage, annualGas);
-      slots.get(slot)[fuel].push(cost);
-    }
-  }
-  return [...slots].sort(([a], [b]) => a - b).map(([time, slot]) => ({
-    time,
-    electricity: slot.electricity.length === minutes / 15 ? slot.electricity.reduce((a, b) => a + b, 0) : null,
-    gas: slot.gas.length === 1 ? slot.gas[0] : null,
-  }));
+function monthlyPoints(days, year, average) {
+  return Array.from({length: 12}, (_, index) => {
+    const date = year + "-" + String(index + 1).padStart(2, "0");
+    const month = days.filter(day => day.date.startsWith(date));
+    const aggregate = (key, means = false) => days[0][key].map((_, i) => {
+      const values = month.map(day => day[key][i]).filter(Number.isFinite);
+      if (!values.length) return null;
+      return values.reduce((sum, value) => sum + value, 0) / (means ? values.length : 1);
+    });
+    return {date, usage: aggregate("usage", average), euros: aggregate("euros")};
+  });
 }
 
 class FlemishEnergyGridCard extends HTMLElement {
@@ -181,7 +162,7 @@ class FlemishEnergyGridCard extends HTMLElement {
     super();
     this.attachShadow({ mode: "open" });
     this.combined = false;
-    this.range = 30;
+    this.chartView = "month";
   }
 
   setConfig(config) {
@@ -208,20 +189,13 @@ class FlemishEnergyGridCard extends HTMLElement {
     const dayOptions = [...new Set([...bill.electricity, ...bill.gas]
       .filter(({date, usage}) => inTariff(date) && usage.every(Number.isFinite))
       .map(({date}) => date))].sort().reverse();
-    const intervalDates = [...new Set([...bill.electricity_intervals, ...bill.gas_intervals]
-      .map(({start}) => localDate.format(new Date(start))).filter(inTariff))].sort().reverse();
     const annualGas = settings?.annualGas ?? 0;
     const choices = {
       year: [...new Set(dayOptions.map(date => date.slice(0, 4)))],
       month: [...new Set(dayOptions.map(date => date.slice(0, 7)))],
       day: dayOptions,
-      hour: intervalDates.filter(date => usageCosts(bill, annualGas, "hour", date)
-        .some(row => row.electricity != null || row.gas != null)),
-      quarter: intervalDates.filter(date => usageCosts(bill, annualGas, "quarter", date)
-        .some(row => row.electricity != null)),
     };
     const view = choices[this.billView]?.length ? this.billView : "year";
-    const subdaily = view === "hour" || view === "quarter";
     const options = choices[view];
     const selection = options.includes(this.billSelection) ? this.billSelection : options[0];
     const result = settings && (view === "year" || view === "month") && selection
@@ -232,9 +206,6 @@ class FlemishEnergyGridCard extends HTMLElement {
       electricity: usagePrice("electricity", bill.electricity.find(day => day.date === selection)?.usage, annualGas),
       gas: usagePrice("gas", bill.gas.find(day => day.date === selection)?.usage, annualGas),
     } : null;
-    const intervals = settings && subdaily ? usageCosts(bill, annualGas, view, selection) : [];
-    const showGasHours = view === "hour" && intervals.some(row => row.gas != null);
-    const showElectricHours = intervals.some(row => row.electricity != null);
     const expected = selection ? view === "year"
       ? (Date.UTC(Number(selection) + 1, 0, 1) - Date.UTC(Number(selection), 0, 1)) / 86400000
       : new Date(Date.UTC(Number(selection.slice(0, 4)), Number(selection.slice(5)), 0)).getUTCDate() : 0;
@@ -262,16 +233,12 @@ class FlemishEnergyGridCard extends HTMLElement {
         summary { cursor: pointer; padding: 6px 0; }
         nav { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
         button[aria-pressed=true] { border-color: var(--primary-color); }
-        .intervals { max-height: 22rem; overflow: auto; }
-        table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
-        th, td { padding: 6px; text-align: right; border-bottom: 1px solid var(--divider-color); }
-        th:first-child, td:first-child { text-align: left; }
       </style>
       <ha-card><section>
         <header><strong>Total bill estimate</strong><span class="muted">VAT included</span></header>
         <p class="muted">ENGIE Easy Vast · February 2026 · Fluvius Zenne-Dijle</p>
         ${settings ? `<nav aria-label="Cost periods">
-          ${Object.entries({year:"Year",month:"Month",day:"Day",hour:"Hour",quarter:"15 minutes"})
+          ${Object.entries({year:"Year",month:"Month",day:"Day"})
             .filter(([value]) => choices[value].length)
             .map(([value, label]) => `<button type="button" data-view="${value}" aria-pressed="${view === value}">${label}</button>`).join("")}
           ${!options.length ? "" : `<select class="period" aria-label="Select period">${options.map(period =>
@@ -320,15 +287,6 @@ class FlemishEnergyGridCard extends HTMLElement {
             <div><dt>Gas</dt><dd>${amount(daily.gas)}</dd></div>
           </dl>
           <p class="muted">Daily usage after discounts. Gas days start at 06:00. Fixed fees and capacity are included in Month and Year.</p>
-        ` : settings && subdaily ? `
-          <p>Usage charges after welcome discounts. Only recent published intervals are shown. Fixed fees and capacity are in the bill totals.
-            ${view === "quarter" ? "Gas is published hourly." : ""}</p>
-          ${intervals.length ? `<div class="intervals"><table>
-            <thead><tr><th>Brussels time</th>${showElectricHours ? "<th>Electricity</th>" : ""}${showGasHours ? "<th>Gas</th>" : ""}</tr></thead>
-            <tbody>${intervals.map(row => `<tr><td>${intervalTime.format(row.time)}</td>
-              ${showElectricHours ? `<td>${amount(row.electricity)}</td>` : ""}
-              ${showGasHours ? `<td>${amount(row.gas)}</td>` : ""}</tr>`).join("")}</tbody>
-          </table></div>` : "<p>No published intervals for this day.</p>"}
         ` : `<p>${settings ? "Waiting for complete meter readings and a published monthly peak." :
           "Select this tariff only if it matches your contract and network area."}</p>`}
       </section></ha-card>`;
@@ -424,10 +382,18 @@ class FlemishEnergyGridCard extends HTMLElement {
       this.renderPeak();
       return;
     }
-    const { title, excl_vat: exclVat, gas = false } = this.config;
-    const days = this.config.days.slice(-this.range);
-    const combined = !gas && this.combined;
-    const names = gas ? ["Gas usage and cost"] : combined ? ["Import total", "Export total"] : labels;
+    const { title, excl_vat: exclVat, gas = false, series, unit = "kWh", average = false } = this.config;
+    const history = this.config.days;
+    const view = this.chartView;
+    const keyLength = {year: 4, month: 7, day: 10}[view];
+    const options = [...new Set(history.filter(({usage}) => usage.some(Number.isFinite))
+      .map(({date}) => date.slice(0, keyLength)))].reverse();
+    const selection = options.includes(this.chartSelection) ? this.chartSelection : options[0];
+    const selectedDays = history.filter(({date}) => date.startsWith(selection));
+    const days = view === "year" && selectedDays.length
+      ? monthlyPoints(selectedDays, selection, average) : selectedDays;
+    const combined = !series && !gas && this.combined;
+    const names = series ?? (gas ? ["Gas usage and cost"] : combined ? ["Import total", "Export total"] : labels);
     const palette = combined ? [colors[0], colors[2]] : colors;
     const values = days.map(({ usage, euros }) => {
       const group = series => [0, 2].map(i =>
@@ -441,17 +407,17 @@ class FlemishEnergyGridCard extends HTMLElement {
       return { low, span: high - low || 1 };
     });
     const y = (value, axis) => 223 - 190 * (value - scales[axis].low) / scales[axis].span;
-    const step = 710 / days.length;
+    const step = 710 / Math.max(1, days.length);
     const x = index => 65 + step * (index + .5);
-    const barWidth = Math.min(5, step / (names.length + 1));
+    const barWidth = Math.min(22, step / (names.length + 1));
     const tickEvery = Math.max(1, Math.ceil(days.length / 6));
     const money = new Intl.NumberFormat(undefined, { style: "currency", currency: "EUR" });
-    const totals = summarize(days, gas);
+    const totals = summarize(selectedDays, gas);
     const amount = value => totals.count ? money.format(value) : "—";
     const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
     const grid = Array.from({ length: 5 }, (_, i) => {
       const row = 223 - i * 47.5;
-      return `<path d="M65 ${row}H784"/><text x="59" y="${row+4}" text-anchor="end">${number.format(scales[0].low + scales[0].span*i/4)}</text><text x="790" y="${row+4}">${money.format(scales[1].low + scales[1].span*i/4)}</text>`;
+      return `<path d="M65 ${row}H784"/><text x="59" y="${row+4}" text-anchor="end">${number.format(scales[0].low + scales[0].span*i/4)}</text>${series ? "" : `<text x="790" y="${row+4}">${money.format(scales[1].low + scales[1].span*i/4)}</text>`}`;
     }).join("");
     const marks = values.map(([usage, euros], index) => {
       const bars = usage.map((value, i) => value == null ? "" :
@@ -487,30 +453,35 @@ class FlemishEnergyGridCard extends HTMLElement {
         footer { font-size:.9em; }
       </style>
       <ha-card>
-        <header><strong></strong>${gas ? "" : `<button class="combine" type="button" aria-pressed="${combined}">Combine day and night</button>`}</header>
+        <header><strong></strong>${gas || series ? "" : `<button class="combine" type="button" aria-pressed="${combined}">Combine day and night</button>`}</header>
         <div role="group" aria-label="Chart date range" style="padding:0 16px 8px">
-          ${[7, 30, 90].map(range => `<button type="button" data-range="${range}" aria-pressed="${range === this.range}">${range} days</button>`).join(" ")}
+          ${Object.entries({year:"Year",month:"Month",day:"Day"}).map(([value, label]) =>
+            `<button type="button" data-period="${value}" aria-pressed="${value === view}">${label}</button>`).join(" ")}
+          ${options.length ? `<select class="chart-date" aria-label="Select period">${options.map(option =>
+            `<option ${option === selection ? "selected" : ""}>${option}</option>`).join("")}</select>` : ""}
         </div>
-        <dl class="summary" aria-label="${this.range}-day estimates">
+        ${series ? "" : `<dl class="summary" aria-label="Period estimates">
           <div><dt>${gas ? "Estimated gas cost" : "Import cost"}</dt><dd>${amount(totals.imported)}</dd></div>
           ${gas ? "" : `
           <div><dt>Export compensation</dt><dd>${amount(totals.exported)}</dd></div>
           <div><dt>Net cost</dt><dd>${amount(totals.imported - totals.exported)}</dd></div>`}
         </dl>
-        <p class="coverage">${totals.count} of ${this.range} days included · Estimated at recorded ENGIE rates${exclVat ? " excl. VAT" : ""}</p>
+        <p class="coverage">${totals.count} days priced · Recorded ENGIE rates${exclVat ? " excl. VAT" : ""}</p>`}
         <div class="plot">
-          <svg viewBox="0 0 865 252" role="group" aria-label="Daily energy and estimated euro amounts">
-            <text x="36" y="17">kWh</text><text x="804" y="17">EUR</text>
+          <svg viewBox="0 0 865 252" role="group" aria-label="Readings for the selected period">
+            <text class="unit" x="36" y="17"></text>${series ? "" : '<text x="804" y="17">EUR</text>'}
             <g class="grid">${grid}</g>${marks}
             ${days.map((day, i) => `<rect class="target" x="${x(i)-step/2}" y="29" width="${step}" height="195" tabindex="0" data-day="${i}" aria-label="${day.date}"/>`).join("")}
           </svg>
         </div>
-        <footer>Bars: meter readings. Lines: estimates using the day's average recorded ENGIE rates. Missing rate history leaves gaps.
+        <footer>${series ? (average ? "Monthly bars show averages of recorded daily rates." : "Bars sum published readings.") :
+          "Bars sum published readings. Cost estimates use recorded ENGIE rates and cover priced days only."}
           <div class="legend">${names.map((name, i) => `<span><b style="color:${palette[i]}">●</b> ${name}</span>`).join("")}</div>
-          <div class="detail" aria-live="polite">Hover or focus a day to see its readings and estimates.</div>
+          <div class="detail" aria-live="polite">Hover or focus a point for details.</div>
         </footer>
       </ha-card>`;
     this.shadowRoot.querySelector("strong").textContent = title;
+    this.shadowRoot.querySelector(".unit").textContent = unit;
     const toggle = this.shadowRoot.querySelector(".combine");
     toggle?.addEventListener("click", () => {
       this.combined = !this.combined;
@@ -518,18 +489,24 @@ class FlemishEnergyGridCard extends HTMLElement {
       this.shadowRoot.querySelector(".combine").focus();
     });
     const detail = this.shadowRoot.querySelector(".detail");
-    for (const button of this.shadowRoot.querySelectorAll("[data-range]")) {
+    for (const button of this.shadowRoot.querySelectorAll("[data-period]")) {
       button.addEventListener("click", () => {
-        this.range = Number(button.dataset.range);
+        this.chartView = button.dataset.period;
+        this.chartSelection = undefined;
         this.render();
-        this.shadowRoot.querySelector(`[data-range="${this.range}"]`).focus();
+        this.shadowRoot.querySelector(`[data-period="${this.chartView}"]`).focus();
       });
     }
+    this.shadowRoot.querySelector(".chart-date")?.addEventListener("change", event => {
+      this.chartSelection = event.target.value;
+      this.render();
+      this.shadowRoot.querySelector(".chart-date").focus();
+    });
     for (const target of this.shadowRoot.querySelectorAll(".target")) {
       const index = Number(target.dataset.day);
       const [usage, euros] = values[index];
       const message = [days[index].date, ...names.map((name, i) =>
-        `${name}: ${usage[i] == null ? "—" : number.format(usage[i]) + " kWh"} / ${euros[i] == null ? "—" : money.format(euros[i])}`)].join(" · ");
+        `${name}: ${usage[i] == null ? "—" : number.format(usage[i]) + " " + unit}${series ? "" : " / " + (euros[i] == null ? "—" : money.format(euros[i]))}`)].join(" · ");
       target.setAttribute("aria-label", message);
       for (const event of ["pointerenter", "focus", "click"]) {
         target.addEventListener(event, () => { detail.textContent = message; });

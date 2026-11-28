@@ -19,7 +19,7 @@ from homeassistant.helpers.json import cached_json_fragment
 
 from .const import DOMAIN, ENTRY_KIND, FLUVIUS_METER, PIDPA_METER, PRICE, STATISTIC, WATER_SENSOR
 from .cost_history import daily_tariff_rates, electricity_history, gas_history
-from .estimate import day_window
+from .estimate import BRUSSELS, day_window
 from .fluvius.const import CONF_METER_TYPE, GAS_DAY_START_HOUR, METER_TYPE_GAS
 from .electricity import (
     SERIES, TARIFF_METRICS, electricity_meter, electricity_series, engie_tariff_entities,
@@ -94,12 +94,12 @@ class EnergyCostsDashboard(LovelaceConfig):
                 water_cards.append({
                     "type": "tile", "entity": entity_id, "name": entry.title, "icon": WATER_ICON,
                 })
-                water_cards.append(self._usage_chart(entity_id, entry.title))
+                water_cards.append(await self._async_usage_chart(entity_id, entry.title, unit="m³"))
                 continue
             if meter := electricity_meter(entry.data[STATISTIC]):
                 electricity.setdefault(meter, []).append(entry)
             else:
-                charts.append(self._usage_chart(entry.data[STATISTIC], entry.title))
+                charts.append(await self._async_usage_chart(entry.data[STATISTIC], entry.title))
                 if entity_id := er.async_get(self.hass).async_get_entity_id(
                     "sensor", DOMAIN, f"{entry.entry_id}_estimate"
                 ):
@@ -110,8 +110,6 @@ class EnergyCostsDashboard(LovelaceConfig):
         gas_cards = await self._async_gas_cards()
         grid = [card for card in electricity_cards if "days" in card]
         peaks = [card["peak_entity"] for card in electricity_cards if "peak_entity" in card]
-        grid_intervals = [card.pop("bill_intervals") for card in grid]
-        gas_intervals = [card.pop("bill_intervals") for card in gas_cards]
         if len(grid) == len(peaks) == len(gas_cards) == 1 and len(electricity) == 1:
             sections.append({
                 "type": "grid", "column_span": 2,
@@ -121,15 +119,11 @@ class EnergyCostsDashboard(LovelaceConfig):
                     "bill": {
                         "electricity": grid[0]["days"],
                         "gas": gas_cards[0]["days"],
-                        "electricity_intervals": grid_intervals[0],
-                        "gas_intervals": gas_intervals[0],
                     },
                     "peak_entity": peaks[0],
                     "grid_options": {"columns": "full"},
                 }],
             })
-        for card in grid + gas_cards:
-            card["days"] = card["days"][-90:]
         if electricity_cards:
             sections.append({
                 "type": "grid",
@@ -142,7 +136,7 @@ class EnergyCostsDashboard(LovelaceConfig):
             sections.append({
                 "type": "grid",
                 "cards": [
-                    {"type": "heading", "heading": "Published usage · 30 days"},
+                    {"type": "heading", "heading": "Published usage"},
                     *charts,
                 ],
             })
@@ -222,7 +216,6 @@ class EnergyCostsDashboard(LovelaceConfig):
                     "type": "custom:flemish-energy-grid-card",
                     "title": title,
                     "days": electricity_history(ledger, rates, now),
-                    "bill_intervals": ledger.recent_usage_intervals(now),
                     "excl_vat": bool(tax),
                     "grid_options": {"columns": "full"},
                 })
@@ -237,23 +230,25 @@ class EnergyCostsDashboard(LovelaceConfig):
                         "grid_options": {"columns": "full"},
                     })
                 if rate_entities:
+                    days = sorted({day for values in rates.values() for day in values})
                     cards.append({
-                        "type": "statistics-graph",
-                        "title": "ENGIE tariff history · €/kWh",
-                        "entities": [
-                            {"entity": entity, "name": SERIES[metric][0], "color": SERIES[metric][1]}
-                            for metric, entity in rate_entities.items()
+                        "type": "custom:flemish-energy-grid-card",
+                        "title": "ENGIE tariff history",
+                        "series": [SERIES[metric][0] for metric in rate_entities],
+                        "unit": "€/kWh",
+                        "average": True,
+                        "days": [
+                            {"date": day.isoformat(),
+                             "usage": [rates.get(metric, {}).get(day) for metric in rate_entities],
+                             "euros": []}
+                            for day in days
                         ],
-                        "chart_type": "line", "period": "day", "days_to_show": 90,
-                        "stat_types": ["mean"], "grid_options": {"columns": "full"},
+                        "grid_options": {"columns": "full"},
                     })
             else:
-                cards.append({
-                    **self._usage_chart(entries[0].data[STATISTIC], title),
-                    "entities": electricity_series(meter, available),
-                    "expand_legend": True,
-                    "min_y_axis": 0,
-                })
+                cards.append(await self._async_usage_chart(
+                    entries[0].data[STATISTIC], title, entities=electricity_series(meter, available)
+                ))
         return cards
 
     async def _async_gas_cards(self) -> list[dict[str, Any]]:
@@ -280,7 +275,6 @@ class EnergyCostsDashboard(LovelaceConfig):
                 "title": f"Gas usage and estimated cost · {entry.title}",
                 "gas": True,
                 "days": gas_history(ledger, rates.get("gas", {}), now, GAS_DAY_START_HOUR),
-                "bill_intervals": ledger.recent_usage_intervals(now),
                 "excl_vat": bool(tax),
                 "grid_options": {"columns": "full"},
             })
@@ -291,7 +285,7 @@ class EnergyCostsDashboard(LovelaceConfig):
     ) -> dict:
         if not entities:
             return {}
-        _, start, _ = day_window(now, 91 if start_hour else 90)
+        _, start, _ = day_window(now, 367 if start_hour else 366)
         _, midnight, tomorrow = day_window(now, 0)
         end = tomorrow if start_hour else midnight
         try:
@@ -316,16 +310,33 @@ class EnergyCostsDashboard(LovelaceConfig):
                 return entry
         return None
 
-    @staticmethod
-    def _usage_chart(source: str, title: str) -> dict[str, Any]:
+    async def _async_usage_chart(
+        self, source: str, title: str, *, unit: str = "kWh", entities: list | None = None
+    ) -> dict[str, Any]:
+        series = entities or [{"entity": source, "name": title}]
+        ids = [item["entity"] for item in series]
+        now = datetime.now(UTC)
+        _, start, _ = day_window(now, 366)
+        _, end, _ = day_window(now, 0)
+        points = {}
+        try:
+            rows = await get_instance(self.hass).async_add_executor_job(
+                statistics_during_period, self.hass, start, end, set(ids), "day", None, {"change"}
+            )
+            for i, entity in enumerate(ids):
+                for row in rows.get(entity, []):
+                    if row.get("start") is None or row.get("change") is None:
+                        continue
+                    day = datetime.fromtimestamp(row["start"], UTC).astimezone(BRUSSELS).date().isoformat()
+                    points.setdefault(day, [None] * len(ids))[i] = row["change"]
+        except (HomeAssistantError, SQLAlchemyError, ValueError):
+            LOGGER.debug("Could not load usage statistics", exc_info=True)
         return {
-            "type": "statistics-graph",
+            "type": "custom:flemish-energy-grid-card",
             "title": title,
-            "entities": [{"entity": source, "name": title}],
-            "chart_type": "bar",
-            "stat_types": ["change"],
-            "period": "day",
-            "days_to_show": 30,
+            "series": [item["name"] for item in series],
+            "unit": unit,
+            "days": [{"date": day, "usage": values, "euros": []} for day, values in sorted(points.items())],
             "grid_options": {"columns": "full"},
         }
 

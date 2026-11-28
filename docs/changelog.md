@@ -1,5 +1,9 @@
 # Release notes
 
+## v0.4.32
+
+- Shares Year, Month and Day controls across usage and tariff charts and removes hourly and quarter-hour bill views.
+
 ## v0.4.31
 
 - Removes the ENGIE comparison panel and replaces the rolling bill view with calendar periods and available meter intervals.
