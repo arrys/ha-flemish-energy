@@ -1,5 +1,9 @@
 # Release notes
 
+## v0.4.19
+
+- Adds calendar-month and calendar-year bill estimates with ENGIE welcome discounts, plus hourly and quarter-hour usage costs.
+
 ## v0.4.18
 
 - Shows the combined bill estimate and both subtotals up front, accepts zero annual gas usage, and retains complete zero-usage gas days.

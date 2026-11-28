@@ -18,7 +18,7 @@ function summarize(days, gas = false) {
 
 // February 2026 ENGIE Easy Vast residential tariff card, Fluvius Zenne-Dijle.
 const billTariff = {
-  start: "2026-02-01",
+  start: "2026-02-07",
   end: "2026-12-31",
   electricity: { day: .1625722, night: .1315036, export: .01732, certificates: .01582,
     network: .0587156, capacity: 59.4902, networkCap: .3472738,
@@ -27,9 +27,10 @@ const billTariff = {
     supplierFixed: 55, metering: 18.92 },
 };
 
-function estimateBill({ electricity, gas }, peaks, annualGas, fund) {
-  const gasDays = new Map(gas.slice(-30).map(day => [day.date, day.usage[0]]));
-  const days = electricity.slice(-30).filter(({date, usage}) =>
+function estimateBill({ electricity, gas }, peaks, annualGas, fund, period = "") {
+  const gasDays = new Map(gas.map(day => [day.date, day.usage[0]]));
+  const selected = period ? electricity.filter(day => day.date.startsWith(period)) : electricity.slice(-30);
+  const days = selected.filter(({date, usage}) =>
     date >= billTariff.start && date <= billTariff.end &&
     usage.length === 4 && usage.every(Number.isFinite) && Number.isFinite(gasDays.get(date)));
   const latest = days.at(-1)?.date.slice(0, 7);
@@ -63,6 +64,8 @@ function estimateBill({ electricity, gas }, peaks, annualGas, fund) {
     ["Supplier and metering fees", (e.supplierFixed + e.metering) * factor],
     ["Levies and energy fund", (e.contribution + e.excise) * kwh + fundCharge],
     ["Export compensation", -(dayExport + nightExport) * e.export],
+    ["Welcome usage discount", -kwh * .044],
+    ["Welcome fixed-fee discount", -e.supplierFixed * factor],
   ];
   const [gasNetworkFixed, gasNetworkRate] = annualGas <= 5000 ? [18.40, .02602] :
     annualGas <= 150000 ? [97.72, .01017] : [660.65, .00641];
@@ -72,10 +75,52 @@ function estimateBill({ electricity, gas }, peaks, annualGas, fund) {
     ["Network charge", gasNetworkFixed * factor + gasNetworkRate * gasKwh],
     ["Supplier and metering fees", (g.supplierFixed + g.metering) * factor],
     ["Levies", gasKwh * (g.contribution + g.exciseLow * lowShare + g.exciseHigh * (1 - lowShare))],
+    ["Welcome usage discount", -gasKwh * .0133],
+    ["Welcome fixed-fee discount", -g.supplierFixed * factor],
   ];
   const sum = rows => rows.reduce((total, [, amount]) => total + amount, 0);
   return { days: days.length, latest: days.at(-1).date, averagePeak, months: months.length,
     electricityRows, gasRows, electricity: sum(electricityRows), gas: sum(gasRows) };
+}
+
+const localDate = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Europe/Brussels", year: "numeric", month: "2-digit", day: "2-digit",
+});
+const intervalTime = new Intl.DateTimeFormat(undefined, {
+  timeZone: "Europe/Brussels", hour: "2-digit", minute: "2-digit", timeZoneName: "shortOffset",
+});
+
+function usageCosts(bill, annualGas, resolution, date) {
+  const minutes = resolution === "quarter" ? 15 : 60;
+  const slots = new Map();
+  for (const [fuel, intervals, native] of [
+    ["electricity", bill.electricity_intervals, 15],
+    ["gas", minutes === 60 ? bill.gas_intervals : [], 60],
+  ]) {
+    for (const { start, end, usage } of intervals) {
+      const instant = Date.parse(start);
+      if ((Date.parse(end) - instant) / 60000 !== native || !usage.every(Number.isFinite)) continue;
+      const dateKey = localDate.format(new Date(instant));
+      if (dateKey !== date || dateKey < billTariff.start || dateKey > billTariff.end) continue;
+      const slot = Math.floor(instant / (minutes * 60000)) * minutes * 60000;
+      if (!slots.has(slot)) slots.set(slot, { electricity: [], gas: [] });
+      const e = billTariff.electricity;
+      const g = billTariff.gas;
+      const [day, night, dayExport, nightExport] = usage;
+      const gasNetwork = annualGas <= 5000 ? .02602 : annualGas <= 150000 ? .01017 : .00641;
+      const lowShare = annualGas <= 12000 ? 1 : 12000 / annualGas;
+      const cost = fuel === "electricity"
+        ? day * e.day + night * e.night + (day + night) *
+          (e.certificates + e.network + e.contribution + e.excise - .044) - (dayExport + nightExport) * e.export
+        : day * (g.energy + gasNetwork + g.contribution + g.exciseLow * lowShare + g.exciseHigh * (1 - lowShare) - .0133);
+      slots.get(slot)[fuel].push(cost);
+    }
+  }
+  return [...slots].sort(([a], [b]) => a - b).map(([time, slot]) => ({
+    time,
+    electricity: slot.electricity.length === minutes / 15 ? slot.electricity.reduce((a, b) => a + b, 0) : null,
+    gas: slot.gas.length === 1 ? slot.gas[0] : null,
+  }));
 }
 
 class FlemishEnergyGridCard extends HTMLElement {
@@ -105,7 +150,22 @@ class FlemishEnergyGridCard extends HTMLElement {
     const settings = JSON.parse(localStorage.getItem(key) ?? "null");
     const money = new Intl.NumberFormat(undefined, { style: "currency", currency: "EUR" });
     const peaks = this.peakState?.attributes?.monthly_peaks_kw ?? {};
-    const result = settings ? estimateBill(this.config.bill, peaks, settings.annualGas, settings.fund) : null;
+    const bill = this.config.bill;
+    const view = this.billView ?? "rolling";
+    const subdaily = view === "hour" || view === "quarter";
+    const periods = [...new Set(bill.electricity.filter(({date, usage}) =>
+      date >= billTariff.start && date <= billTariff.end && usage.every(Number.isFinite)
+    ).map(({date}) => date.slice(0, view === "year" ? 4 : 7)))].reverse();
+    const intervalDates = [...new Set([...bill.electricity_intervals, ...bill.gas_intervals]
+      .map(({start}) => localDate.format(new Date(start))).filter(date =>
+        date >= billTariff.start && date <= billTariff.end))].sort().reverse();
+    const options = subdaily ? intervalDates : periods;
+    const selection = options.includes(this.billSelection) ? this.billSelection : options[0];
+    const result = settings && !subdaily ? estimateBill(bill, peaks, settings.annualGas, settings.fund,
+      view === "rolling" ? "" : selection ?? "unavailable") : null;
+    const intervals = settings && subdaily ? usageCosts(bill, settings.annualGas, view, selection) : [];
+    const expected = view === "year" ? (Number(selection) % 4 === 0 ? 366 : 365) :
+      view === "month" && selection ? new Date(Date.UTC(Number(selection.slice(0, 4)), Number(selection.slice(5)), 0)).getUTCDate() : 30;
     const details = rows => rows.filter(([, amount]) => amount !== 0)
       .map(([label, amount]) => `<div><span>${label}</span><span>${money.format(amount)}</span></div>`).join("");
     this.shadowRoot.innerHTML = `
@@ -126,17 +186,29 @@ class FlemishEnergyGridCard extends HTMLElement {
         details { margin: 10px 0; }
         details div { display: flex; justify-content: space-between; gap: 12px; }
         summary { cursor: pointer; padding: 6px 0; }
+        nav { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
+        button[aria-pressed=true] { border-color: var(--primary-color); }
+        .intervals { max-height: 22rem; overflow: auto; }
+        table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+        th, td { padding: 6px; text-align: right; border-bottom: 1px solid var(--divider-color); }
+        th:first-child, td:first-child { text-align: left; }
       </style>
       <ha-card><section>
         <header><strong>Total bill estimate</strong><span class="muted">VAT included</span></header>
         <p class="muted">ENGIE Easy Vast · February 2026 · Fluvius Zenne-Dijle</p>
+        ${settings ? `<nav aria-label="Cost periods">
+          ${Object.entries({rolling:"30 days",month:"Month",year:"Year",hour:"Hour",quarter:"15 minutes"})
+            .map(([value, label]) => `<button type="button" data-view="${value}" aria-pressed="${view === value}">${label}</button>`).join("")}
+          ${view === "rolling" ? "" : `<select class="period" aria-label="Select period">${options.map(period =>
+            `<option ${period === selection ? "selected" : ""}>${period}</option>`).join("")}</select>`}
+        </nav>` : ""}
         ${result ? `
           <dl class="totals">
             <div><dt>Combined</dt><dd>${money.format(result.electricity + result.gas)}</dd></div>
             <div><dt>Electricity</dt><dd>${money.format(result.electricity)}</dd></div>
             <div><dt>Gas</dt><dd>${money.format(result.gas)}</dd></div>
           </dl>
-          <p class="muted">${result.days} of 30 complete days through ${result.latest}. Both meters must have complete readings.</p>
+          <p class="muted">${result.days} of ${expected} complete days through ${result.latest}. Both meters must have complete readings.</p>
         ` : ""}
         <details ${settings ? "" : "open"}><summary>Tariff settings</summary>
         <form>
@@ -157,10 +229,32 @@ class FlemishEnergyGridCard extends HTMLElement {
           </details>
           <details><summary>Gas breakdown</summary>${details(result.gasRows)}</details>
           <p>Annual fees are prorated. Assumes annual electricity import up to 20,000 kWh.
-            Welcome discounts, advances and account adjustments are excluded.</p>
+            Welcome discounts are estimated and the fixed-fee discounts are prorated. Advances and account adjustments are excluded.</p>
+        ` : settings && subdaily ? `
+          <p>Usage charges after welcome discounts. Fixed fees and capacity are in the bill totals.
+            ${view === "quarter" ? "Gas is published hourly." : ""}</p>
+          ${intervals.length ? `<div class="intervals"><table>
+            <thead><tr><th>Brussels time</th><th>Electricity</th>${view === "hour" ? "<th>Gas</th>" : ""}</tr></thead>
+            <tbody>${intervals.map(row => `<tr><td>${intervalTime.format(row.time)}</td>
+              <td>${row.electricity == null ? "—" : money.format(row.electricity)}</td>
+              ${view === "hour" ? `<td>${row.gas == null ? "—" : money.format(row.gas)}</td>` : ""}</tr>`).join("")}</tbody>
+          </table></div>` : "<p>No published intervals for this day.</p>"}
         ` : `<p>${settings ? "Waiting for complete meter readings and a published monthly peak." :
           "Select this tariff only if it matches your contract and network area."}</p>`}
       </section></ha-card>`;
+    for (const button of this.shadowRoot.querySelectorAll("[data-view]")) {
+      button.addEventListener("click", () => {
+        this.billView = button.dataset.view;
+        this.billSelection = undefined;
+        this.renderBill();
+        this.shadowRoot.querySelector(`[data-view="${this.billView}"]`).focus();
+      });
+    }
+    this.shadowRoot.querySelector(".period")?.addEventListener("change", event => {
+      this.billSelection = event.target.value;
+      this.renderBill();
+      this.shadowRoot.querySelector(".period").focus();
+    });
     const form = this.shadowRoot.querySelector("form");
     form.elements.annualGas.value = settings?.annualGas ?? 0;
     form.elements.fund.value = settings?.fund ?? 0;

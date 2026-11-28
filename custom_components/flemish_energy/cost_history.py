@@ -25,7 +25,7 @@ def daily_tariff_rates(rows: list[dict], start_hour: int = 0) -> dict[date, floa
 def electricity_history(ledger, rates: dict[str, dict[date, float]], now: datetime) -> list[dict]:
     """Price days covered by the original meter readings."""
     days = []
-    for offset in range(90, 0, -1):
+    for offset in range(366, 0, -1):
         day, start, end = day_window(now, offset)
         numbers = ledger.published_electricity_day(start, end)
         if numbers and offset <= ELECTRICITY_PUBLICATION_GRACE_DAYS and (
@@ -46,7 +46,7 @@ def gas_history(ledger, rates: dict[date, float], now: datetime, start_hour: int
     local = now.astimezone(BRUSSELS)
     today = local.date() - timedelta(days=local.hour < start_hour)
     days = []
-    for offset in range(90, 0, -1):
+    for offset in range(366, 0, -1):
         day = today - timedelta(days=offset)
         start = datetime.combine(day, time(start_hour), BRUSSELS).astimezone(UTC)
         end = datetime.combine(day + timedelta(days=1), time(start_hour), BRUSSELS).astimezone(UTC)

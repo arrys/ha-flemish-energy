@@ -97,6 +97,16 @@ class FluviusStatistics:
             self._import()
             self._needs_import = False
 
+    def recent_usage_intervals(self, now: datetime) -> list[dict]:
+        cutoff = (now - timedelta(days=8)).isoformat()
+        end = now.isoformat()
+        keys = ("consumption_total",) if self._is_gas else LIFETIME_METRICS
+        return [
+            {"start": start, "end": item["end"], "usage": [item["metrics"][key] for key in keys]}
+            for start, item in sorted(self._data["intervals"].items())
+            if start >= cutoff and item["end"] <= end
+        ]
+
     def published_electricity_day(self, start: datetime, end: datetime) -> dict[str, float] | None:
         """Get an actual full-day summary or a contiguous set of meter intervals."""
         daily = self._data["days"].get(start.isoformat())
