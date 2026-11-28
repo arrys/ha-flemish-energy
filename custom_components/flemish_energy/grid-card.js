@@ -171,9 +171,8 @@ const periodEvents = new EventTarget();
 const selectedPeriods = new Map();
 const calendarViews = {year: "Year", month: "Month", day: "Day"};
 
-function periodOptions(dates) {
-  return Object.fromEntries(Object.keys(calendarViews).map((view, i) =>
-    [view, [...new Set(dates.map(date => date.slice(0, 4 + i * 3)))].reverse()]));
+function periodFromDate(view, date) {
+  return {view, date, selection: date?.slice(0, {year: 4, month: 7, day: 10}[view])};
 }
 
 class FlemishEnergyGridCard extends HTMLElement {
@@ -207,38 +206,81 @@ class FlemishEnergyGridCard extends HTMLElement {
   renderPeriodSelector() {
     const scope = this.config.period_scope;
     const dates = this.config.period_selector;
-    const options = periodOptions(dates);
+    const first = dates[0];
+    const last = dates.at(-1);
     const current = this.calendarPeriod;
-    const selection = current.selection ?? options.year[0];
-    const view = options[current.view].includes(selection) ? current.view : "year";
-    const value = options[view].includes(selection) ? selection : options.year[0];
-    if (current.view !== view || current.selection !== value) {
-      selectedPeriods.set(scope, {view, selection: value});
+    const date = current.date >= first && current.date <= last ? current.date : last;
+    const publish = (view, chosen) => {
+      selectedPeriods.set(scope, periodFromDate(view, chosen));
+      periodEvents.dispatchEvent(new CustomEvent("change", {detail: scope}));
+    };
+    if (current.date !== date) {
+      selectedPeriods.set(scope, periodFromDate(current.view, date));
       queueMicrotask(() => periodEvents.dispatchEvent(new CustomEvent("change", {detail: scope})));
     }
+
+    const nativeInput = this.hassData && customElements.get("ha-date-input");
+    const nativeSelector = this.hassData && !nativeInput && customElements.get("ha-selector");
+    const pickerTag = nativeInput ? "ha-date-input" : nativeSelector ? "ha-selector" : "input";
     this.shadowRoot.innerHTML = `
       <style>
-        section { padding: 16px; display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; }
-        label { font-size: 1.25rem; font-weight: 600; }
-        select { font: inherit; color: var(--primary-text-color); background: var(--card-background-color);
-          border: 1px solid var(--divider-color); padding: 6px 8px; border-radius: 6px; }
+        section { padding: 16px; display: flex; align-items: center; gap: 10px 16px; flex-wrap: wrap; }
+        .modes { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+        button, input { font: inherit; color: var(--primary-text-color); background: var(--card-background-color);
+          border: 1px solid var(--divider-color); padding: 7px 12px; border-radius: 8px; }
+        button { cursor: pointer; }
+        button[aria-pressed=true] { border-color: var(--primary-color); color: var(--primary-color); }
+        .date { min-width: 10rem; max-width: 100%; }
       </style>
       <ha-card><section>
-        <label for="energy-period">Period</label>
-        <select id="energy-period" ${value ? "" : "disabled"}>
-          ${value ? Object.entries(options).map(([group, periods]) => `<optgroup label="${calendarViews[group]}">
-            ${periods.map(date => `<option value="${group}:${date}" ${group === view && date === value ? "selected" : ""}>${date}</option>`).join("")}
-          </optgroup>`).join("") : '<option>No published readings</option>'}
-        </select>
+        <div class="modes" role="group" aria-label="Period">
+          ${Object.entries(calendarViews).map(([view, label]) => `<button type="button"
+            data-view="${view}" aria-pressed="${view === current.view}">${label}</button>`).join("")}
+        </div>
+        ${date ? pickerTag === "input"
+          ? '<input class="date" type="date" aria-label="Select date">'
+          : `<${pickerTag} class="date"></${pickerTag}>`
+          : "<span>No published readings</span>"}
       </section></ha-card>`;
-    this.shadowRoot.querySelector("select").addEventListener("change", event => {
-      const [view, selection] = event.target.value.split(":");
-      selectedPeriods.set(scope, {view, selection});
-      periodEvents.dispatchEvent(new CustomEvent("change", {detail: scope}));
+    const pick = this.shadowRoot.querySelector(".date");
+    if (!pick) return;
+    pick.value = date;
+    if (nativeInput) {
+      pick.locale = this.hassData.locale;
+      pick.accessibleLabel = "Select date";
+    }
+    if (nativeSelector) {
+      pick.hass = this.hassData;
+      pick.selector = {date: {}};
+      pick.label = "Date";
+    }
+    if (!nativeSelector) {
+      pick.min = first;
+      pick.max = last;
+    }
+    pick.addEventListener(pickerTag === "input" ? "change" : "value-changed", event => {
+      const chosen = pickerTag === "input" ? pick.value : event.detail.value;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(chosen) || chosen < first || chosen > last) {
+        pick.value = this.calendarPeriod.date;
+        return;
+      }
+      publish(this.calendarPeriod.view, chosen);
     });
+    const buttons = this.shadowRoot.querySelectorAll("[data-view]");
+    for (const button of buttons) {
+      button.addEventListener("click", () => {
+        publish(button.dataset.view, this.calendarPeriod.date);
+        for (const mode of buttons) {
+          mode.setAttribute("aria-pressed", String(mode === button));
+        }
+      });
+    }
   }
 
   set hass(hass) {
+    const firstHass = !this.hassData;
+    this.hassData = hass;
+    if (this.config?.period_selector && firstHass) this.render();
     const entity = this.config?.peak_entity;
     if (!entity) return;
     const state = hass.states[entity];

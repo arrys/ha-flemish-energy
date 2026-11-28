@@ -1,5 +1,9 @@
 # Release notes
 
+## v0.4.35
+
+- Replaces the period list with a date picker and keeps Year, Month and Day modes on the shared control.
+
 ## v0.4.34
 
 - Adds one shared Year, Month and Day selector for the total bill, usage and tariff history.
