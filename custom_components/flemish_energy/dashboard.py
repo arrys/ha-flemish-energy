@@ -108,7 +108,7 @@ class EnergyCostsDashboard(LovelaceConfig):
         sections = []
         electricity_cards = await self._async_electricity_cards(electricity) if electricity else []
         gas_cards = await self._async_gas_cards()
-        grid = [card for card in electricity_cards if "days" in card]
+        grid = [card for card in electricity_cards if "days" in card and "series" not in card]
         peaks = [card["peak_entity"] for card in electricity_cards if "peak_entity" in card]
         if len(grid) == len(peaks) == len(gas_cards) == 1 and len(electricity) == 1:
             sections.append({

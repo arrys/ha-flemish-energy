@@ -1,5 +1,9 @@
 # Release notes
 
+## v0.4.33
+
+- Keeps the total bill card visible when ENGIE tariff history is available.
+
 ## v0.4.32
 
 - Shares Year, Month and Day controls across usage and tariff charts and removes hourly and quarter-hour bill views.
