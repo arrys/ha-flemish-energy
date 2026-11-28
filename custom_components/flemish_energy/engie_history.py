@@ -100,6 +100,10 @@ def compare(ledger, hours, daily, stream, start, end):
         "first_matched_date": pairs[0][0] if pairs else None,
         "last_matched_date": pairs[-1][0] if pairs else None,
         "midnight_aligned_gas_days": aligned_gas,
+        "supplier_days": [
+            {"start": bounds.split("/")[0], "end": bounds.split("/")[1], "kwh": row[0]}
+            for bounds, row in sorted(days.items()) if row[0] is not None
+        ] if stream == "gas" else [],
         "daily_differences": [
             {"date": day, "engie_kwh": round(a, 4), "fluvius_kwh": round(b, 4)}
             for day, a, b in pairs

@@ -1,5 +1,9 @@
 # Release notes
 
+## v0.4.30
+
+- Exposes supplier gas comparison windows and rendered comparison content in administrator diagnostics.
+
 ## v0.4.29
 
 - Compares ENGIE and Fluvius gas at identical reporting boundaries and reports daily electricity differences.
