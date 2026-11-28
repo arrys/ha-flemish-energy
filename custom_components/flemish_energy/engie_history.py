@@ -27,7 +27,7 @@ def number(obj, name):
 
 def supplier_hours(items, begin, finish):
     for item in items:
-        if item.partial_data or item.start.tzinfo is None or item.end.tzinfo is None:
+        if item.start.tzinfo is None or item.end.tzinfo is None:
             continue
         start, end = item.start.astimezone(UTC), item.end.astimezone(UTC)
         if not (begin <= start < end <= finish and end - start == timedelta(hours=1)):
@@ -36,10 +36,10 @@ def supplier_hours(items, begin, finish):
             continue
         yield start.isoformat(), {
             "import": [number(getattr(item.energy, "offtake", None), "kwh_sum"),
-                       number(getattr(item.costs, "offtake", None), "amount_sum")],
+                       number(getattr(item.costs, "offtake", None), "amount_sum"), item.partial_data],
             "export": [number(getattr(item.energy, "injection", None), "kwh_sum"),
-                       number(getattr(item.costs, "injection", None), "amount_sum")],
-            "gas": [number(item.gas, "kwh"), number(item.gas, "cost")],
+                       number(getattr(item.costs, "injection", None), "amount_sum"), item.partial_data],
+            "gas": [number(item.gas, "kwh"), number(item.gas, "cost"), item.partial_data],
         }
 
 
@@ -50,14 +50,16 @@ def boundary(day, hour=0):
 def compare(ledger, hours, stream, start, end):
     hour = GAS_DAY_START_HOUR if stream == "gas" else 0
     first, last = boundary(start, hour).isoformat(), boundary(end, hour).isoformat()
-    readings = [values for stamp, values in hours.items() if first <= stamp < last]
-    costs = [cost for _, cost in readings if cost is not None]
+    candidates = [values for stamp, values in hours.items() if first <= stamp < last]
+    readings = [row for row in candidates if len(row) < 3 or not row[2]]
+    costs = [row[1] for row in readings if row[1] is not None]
     pairs = []
     for i in range((end - start).days):
         day = start + timedelta(days=i)
         left, right = boundary(day, hour), boundary(day + timedelta(days=1), hour)
         count = int((right - left) / timedelta(hours=1))
-        slots = [hours.get((left + timedelta(hours=j)).isoformat(), [None])[0] for j in range(count)]
+        rows = [hours.get((left + timedelta(hours=j)).isoformat(), [None]) for j in range(count)]
+        slots = [row[0] if len(row) < 3 or not row[2] else None for row in rows]
         if any(value is None for value in slots):
             continue
         meter = ledger.published_electricity_day(left, right)
@@ -65,7 +67,8 @@ def compare(ledger, hours, stream, start, end):
         if meter is not None and key in meter:
             pairs.append((sum(slots), meter[key]))
     return {
-        "usage_hours": sum(usage is not None for usage, _ in readings),
+        "usage_hours": sum(row[0] is not None for row in readings),
+        "partial_hours": len(candidates) - len(readings),
         "cost_hours": len(costs),
         "reported_eur": round(sum(costs), 4) if costs else None,
         "matched_days": len(pairs),
@@ -126,7 +129,7 @@ def async_register_engie_history(hass):
         async with lock:
             data = await store.async_load() or {}
             result = []
-            source_rows = accepted_rows = 0
+            source_rows = accepted_rows = partial_rows = 0
             for (_, ban), (client, links) in groups.items():
                 for i in range(0, (end - start).days, 30):
                     left = start + timedelta(days=i)
@@ -141,14 +144,15 @@ def async_register_engie_history(hass):
                         raise ServiceValidationError("ENGIE could not supply historical usage") from err
                     source_rows += len(response.items)
                     rows = dict(supplier_hours(response.items, boundary(left), boundary(right)))
-                    accepted_rows += sum(any(value is not None for stream in row.values() for value in stream)
-                                         for row in rows.values())
+                    accepted_rows += sum(any(any(value is not None for value in values[:2]) and not values[2]
+                                             for values in row.values()) for row in rows.values())
+                    partial_rows += sum(item.partial_data for item in response.items)
                     for ean, fuel, _ in links:
                         stored = data.setdefault(ean, {})
                         for stream in STREAMS[fuel]:
                             hours = stored.setdefault(stream, {})
                             for stamp, values in rows.items():
-                                if any(value is not None for value in values[stream]):
+                                if any(value is not None for value in values[stream][:2]):
                                     hours[stamp] = values[stream]
                 for ean, fuel, ledger in links:
                     result.append({"meter_suffix": ean[-4:], "streams": {
@@ -156,7 +160,7 @@ def async_register_engie_history(hass):
                         for stream in STREAMS[fuel]
                     }})
             report = {"start": start.isoformat(), "end_exclusive": end.isoformat(), "meters": result,
-                      "source_rows": source_rows, "actual_rows": accepted_rows}
+                      "source_rows": source_rows, "actual_rows": accepted_rows, "partial_rows": partial_rows}
             await store.async_save(data)
             await report_store.async_save(report)
         return report

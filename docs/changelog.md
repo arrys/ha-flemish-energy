@@ -1,5 +1,9 @@
 # Release notes
 
+## v0.4.27
+
+- Reports partial supplier data separately and excludes it from exact meter comparisons.
+
 ## v0.4.26
 
 - Reports ENGIE source and actual row counts and requests historical agreement data without importing simulated readings.
