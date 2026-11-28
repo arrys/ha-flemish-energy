@@ -27,3 +27,20 @@ import_engie_history:
               value: hourly
             - label: Daily
               value: daily
+
+remove_backfill_jump:
+  name: Remove Fluvius backfill jump
+  description: Corrects Recorder sums for a verified backfill jump without deleting readings.
+  fields:
+    start_time:
+      name: Interval start
+      description: ISO date and time with a time zone for the affected five-minute interval.
+      required: true
+      selector:
+        text: {}
+    recorded_jumps:
+      name: Recorded jumps
+      description: Mapping of Flemish Energy cumulative sensor IDs to the recorded jumps in kWh.
+      required: true
+      selector:
+        object: {}

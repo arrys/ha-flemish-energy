@@ -48,6 +48,16 @@ class FluviusEnergyStore:
         data.setdefault("unit", self._unit)
         self._data = data
 
+    async def async_initialize_live_totals(self, published: dict[str, float]) -> None:
+        # Existing counters keep their last baseline when the archive is decoupled.
+        assert self._data is not None
+        if "live_offsets" not in self._data:
+            self._data["live_offsets"] = {
+                metric: max(0.0, published.get(metric, 0.0) - self._data["totals"][metric])
+                for metric in LIFETIME_METRICS
+            }
+            await self._store.async_save(self._data)
+
     async def async_process_summary(self, summary_day_id: str, metrics: dict[str, float]) -> None:
         if self._data is None:
             await self.async_load()
@@ -77,7 +87,10 @@ class FluviusEnergyStore:
             base = {metric: 0.0 for metric in LIFETIME_METRICS}
         else:
             base = {
-                metric: round(self._data["totals"].get(metric, 0.0), 4)
+                metric: round(
+                    self._data["totals"].get(metric, 0.0)
+                    + self._data.get("live_offsets", {}).get(metric, 0.0), 4
+                )
                 for metric in LIFETIME_METRICS
             }
         base["consumption_total"] = round(base["consumption_high"] + base["consumption_low"], 4)

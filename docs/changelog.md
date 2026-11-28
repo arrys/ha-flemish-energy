@@ -1,5 +1,9 @@
 # Release notes
 
+## v0.4.38
+
+- Handles empty date ranges in usage cards and keeps archive backfills out of the live cumulative sensors. Adds an administrator action for correcting a verified Recorder jump.
+
 ## v0.4.37
 
 - Provides Home Assistant action descriptions for ENGIE history imports and bill history diagnostics.

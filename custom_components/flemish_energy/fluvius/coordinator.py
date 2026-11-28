@@ -90,6 +90,7 @@ class FluviusEnergyDataUpdateCoordinator(DataUpdateCoordinator[FluviusCoordinato
             LOGGER.debug("Some Fluvius data is temporarily unavailable: %s", err)
 
         if self._statistics:
+            await self._store.async_initialize_live_totals(self._statistics.get_totals())
             historical, historical_intervals = [], []
             if not self._bill_history_loaded:
                 try:
@@ -134,9 +135,7 @@ class FluviusEnergyDataUpdateCoordinator(DataUpdateCoordinator[FluviusCoordinato
             LOGGER.debug("No new published Fluvius readings; keeping the last available data")
         return FluviusCoordinatorData(
             latest_summary=latest,
-            lifetime_totals=self._statistics.get_totals()
-            if self._statistics
-            else self._store.get_lifetime_totals(),
+            lifetime_totals=self._store.get_lifetime_totals(),
             peak_measurements=peaks or (previous.peak_measurements if previous else []),
             quarter_hourly_measurements=intervals
             or (previous.quarter_hourly_measurements if previous else []),
