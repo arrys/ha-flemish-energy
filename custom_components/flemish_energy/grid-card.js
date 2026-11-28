@@ -29,7 +29,77 @@ class FlemishEnergyGridCard extends HTMLElement {
     this.render();
   }
 
+  set hass(hass) {
+    const entity = this.config?.peak_entity;
+    if (!entity) return;
+    const state = hass.states[entity];
+    if (state === this.peakState) return;
+    this.peakState = state;
+    this.render();
+  }
+
+  renderPeak() {
+    const attributes = this.peakState?.attributes;
+    const history = attributes?.monthly_peaks_kw ?? {};
+    const published = Object.keys(history).filter(month =>
+      /^\d{4}-(0[1-9]|1[0-2])$/.test(month) && Number.isFinite(history[month])).sort();
+    const latestMonth = published.at(-1);
+    const months = [];
+    if (latestMonth) {
+      const [year, month] = latestMonth.split("-").map(Number);
+      for (let offset = 11; offset >= 0; offset--) {
+        const date = new Date(Date.UTC(year, month - 1 - offset, 1));
+        months.push(date.toISOString().slice(0, 7));
+      }
+    }
+    const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 });
+    const max = Math.max(1, ...months.map(month => history[month] ?? 0));
+    const grid = Array.from({ length: 5 }, (_, i) => {
+      const y = 200 - 40 * i;
+      return `<path d="M60 ${y}H832"/><text x="54" y="${y + 4}" text-anchor="end">${number.format(max * i / 4)}</text>`;
+    }).join("");
+    const bars = months.map((month, i) => {
+      const x = 92 + i * 64;
+      const value = history[month];
+      const height = Number.isFinite(value) ? Math.max(1, 160 * value / max) : 0;
+      const mark = height ? `<rect x="${x - 15}" y="${200 - height}" width="30" height="${height}"
+        tabindex="0" role="img" aria-label="${month}, ${number.format(value)} kW">
+        <title>${month}: ${number.format(value)} kW</title></rect>` : "";
+      return mark + `<text x="${x}" y="222" text-anchor="middle">${month}</text>`;
+    }).join("");
+    this.shadowRoot.innerHTML = `
+      <style>
+        header, p { padding: 12px 16px; margin: 0; }
+        .plot { overflow-x: auto; }
+        svg { display: block; width: 100%; min-width: 640px; }
+        text { font: 12px sans-serif; fill: var(--secondary-text-color); }
+        path { stroke: var(--divider-color); }
+        rect { fill: var(--primary-color); }
+        rect:focus { outline: 2px solid var(--primary-text-color); }
+      </style>
+      <ha-card>
+        <header><strong></strong></header>
+        <p class="latest"></p>
+        ${months.length ? `<div class="plot"><svg viewBox="0 0 850 235" role="group" aria-label="Monthly peak electricity import in kilowatts">
+          <text x="26" y="22">kW</text>${grid}${bars}
+        </svg></div>` : ""}
+      </ha-card>`;
+    this.shadowRoot.querySelector("strong").textContent = this.config.title;
+    const spike = new Date(attributes?.spike_window_start);
+    const timestamp = Number.isFinite(spike.getTime())
+      ? ` · ${new Intl.DateTimeFormat(undefined, {
+        dateStyle: "medium", timeStyle: "short", timeZone: "Europe/Brussels",
+      }).format(spike)}` : "";
+    this.shadowRoot.querySelector(".latest").textContent = latestMonth
+      ? `Latest published peak: ${number.format(history[latestMonth])} kW${timestamp}`
+      : "Waiting for a published Fluvius monthly peak.";
+  }
+
   render() {
+    if (this.config.peak_entity) {
+      this.renderPeak();
+      return;
+    }
     const { title, excl_vat: exclVat, gas = false } = this.config;
     const days = this.config.days.slice(-this.range);
     const combined = !gas && this.combined;

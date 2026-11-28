@@ -206,9 +206,9 @@ class EnergyCostsDashboard(LovelaceConfig):
                 )
                 if peak:
                     cards.append({
-                        "type": "markdown",
+                        "type": "custom:flemish-energy-grid-card",
                         "title": "Monthly electricity peak",
-                        "content": self._peak_content(peak),
+                        "peak_entity": peak,
                         "grid_options": {"columns": "full"},
                     })
                 if rate_entities:
@@ -280,27 +280,6 @@ class EnergyCostsDashboard(LovelaceConfig):
             metric: daily_tariff_rates(rows.get(entity, []), start_hour)
             for metric, entity in entities.items()
         }
-
-    @staticmethod
-    def _peak_content(entity: str) -> str:
-        return """
-{% set entity = ENTITY %}
-{% set start = state_attr(entity, 'spike_window_start') %}
-{% if has_value(entity) and start %}
-**{{ states(entity) }} kW** · {{ as_local(as_datetime(start)).strftime('%d %b %Y at %H:%M') }}
-{% else %}
-Waiting for a published Fluvius monthly peak.
-{% endif %}
-{% set history = state_attr(entity, 'monthly_peaks_kw') %}
-{% if history %}
-
-| Month | Peak import |
-| --- | ---: |
-{% for month, kw in history | dictsort(reverse=true) %}
-| {{ month }} | {{ kw }} kW |
-{% endfor %}
-{% endif %}
-""".replace("ENTITY", json.dumps(entity))
 
     def _electricity_entry(self, meter: str) -> ConfigEntry | None:
         for entry in self.hass.config_entries.async_entries(DOMAIN):
