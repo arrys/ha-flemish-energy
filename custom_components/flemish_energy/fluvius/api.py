@@ -193,10 +193,30 @@ class FluviusApiClient:
         summaries, _ = await self._fetch_summaries_and_spikes(include_spikes=False)
         return summaries
 
-    async def fetch_bill_history(self) -> list[FluviusDailySummary]:
+    async def fetch_bill_history(
+        self,
+    ) -> tuple[list[FluviusDailySummary], list[FluviusQuarterHourlyMeasurement]]:
         token = await self._async_get_access_token()
         payload = await self._fetch_raw_consumption(token, days_back=366)
-        return self._summaries_from_payload(payload)
+        summaries = self._summaries_from_payload(payload)
+        complete_days = {(day.start, day.end) for day in summaries}
+        intervals = []
+        for offset in range(366, 0, -1):
+            bounds = self._build_quarter_hourly_range(offset)
+            start = datetime.fromisoformat(bounds["historyFrom"])
+            end = datetime.fromisoformat(bounds["historyUntil"]) + timedelta(milliseconds=1)
+            start, end = start.astimezone(UTC), end.astimezone(UTC)
+            if (end - start).total_seconds() not in (23 * 3600, 25 * 3600):
+                continue
+            if (start, end) in complete_days:
+                continue
+            try:
+                data = await self._fetch_raw_quarter_hourly(token, offset)
+            except FluviusApiError:
+                LOGGER.debug("Fluvius clock-change intervals are unavailable", exc_info=True)
+                continue
+            intervals.extend(self._quarter_hourly_from_payload(data))
+        return summaries, intervals
 
     async def fetch_daily_summaries_with_spikes(
         self,

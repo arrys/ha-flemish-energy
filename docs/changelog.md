@@ -1,5 +1,9 @@
 # Release notes
 
+## v0.4.22
+
+- Backfills native intervals when daily summaries are missing on Brussels clock-change days.
+
 ## v0.4.21
 
 - Adds an administrator-only action to inspect the daily inputs and peaks used by the bill card.
