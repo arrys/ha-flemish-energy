@@ -1,5 +1,9 @@
 # Release notes
 
+## v0.4.29
+
+- Compares ENGIE and Fluvius gas at identical reporting boundaries and reports daily electricity differences.
+
 ## v0.4.28
 
 - Checks daily ENGIE history as well as hourly readings and consolidates the results into one dashboard comparison.

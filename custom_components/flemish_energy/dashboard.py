@@ -151,13 +151,16 @@ class EnergyCostsDashboard(LovelaceConfig):
                 for stream, row in meter["streams"].items():
                     kwh = "—"
                     if row["matched_days"]:
-                        kwh = f"{row['engie_kwh']:.2f} / {row['fluvius_kwh']:.2f}"
+                        difference = row["engie_kwh"] - row["fluvius_kwh"]
+                        kwh = f"{row['engie_kwh']:.2f} / {row['fluvius_kwh']:.2f} ({difference:+.2f})"
                         available = True
                     cost = "—" if row["reported_eur"] is None else f"€{row['reported_eur']:.2f}"
                     available |= row["reported_eur"] is not None
                     lines.append(f"| {names[stream]} | {row['matched_days']} | {kwh} | {cost} |")
             if not available:
                 lines = [lines[0], "", "ENGIE provided no complete data to compare for this period."]
+            if available:
+                lines += ["", "Parentheses show ENGIE minus Fluvius. Gas is compared only over identical timestamps."]
             lines += ["", "Bill totals use Fluvius readings."]
             sections.append({"type": "grid", "column_span": 2, "cards": [{
                 "type": "markdown", "title": "ENGIE history comparison",

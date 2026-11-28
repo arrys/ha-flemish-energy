@@ -56,11 +56,13 @@ def compare(ledger, hours, daily, stream, start, end):
     readings = [row for row in candidates if len(row) < 3 or not row[2]]
     days = {
         key: row for key, row in daily.items()
-        if first <= key.split("/")[0] < last and not row[2]
+        if boundary(start).isoformat() <= key.split("/")[0] < boundary(end).isoformat() and not row[2]
     }
     day_costs = [row[1] for row in days.values() if row[1] is not None]
     costs = [row[1] for row in readings if row[1] is not None]
     pairs = []
+    key = "injection_total" if stream == "export" else "consumption_total"
+    aligned_gas = 0
     for i in range((end - start).days):
         day = start + timedelta(days=i)
         left, right = boundary(day, hour), boundary(day + timedelta(days=1), hour)
@@ -69,13 +71,20 @@ def compare(ledger, hours, daily, stream, start, end):
         slots = [row[0] if len(row) < 3 or not row[2] else None for row in rows]
         if any(value is None for value in slots):
             aggregate = days.get(left.isoformat() + "/" + right.isoformat())
-            if not aggregate or aggregate[0] is None:
+            if aggregate and aggregate[0] is not None:
+                slots = [aggregate[0]]
+            elif stream == "gas":
+                left, right = boundary(day), boundary(day + timedelta(days=1))
+                aggregate = days.get(left.isoformat() + "/" + right.isoformat())
+                if not aggregate or aggregate[0] is None:
+                    continue
+                slots = [aggregate[0]]
+            else:
                 continue
-            slots = [aggregate[0]]
         meter = ledger.published_electricity_day(left, right)
-        key = "injection_total" if stream == "export" else "consumption_total"
         if meter is not None and key in meter:
-            pairs.append((sum(slots), meter[key]))
+            pairs.append((day.isoformat(), sum(slots), meter[key]))
+            aligned_gas += stream == "gas" and left.astimezone(BRUSSELS).hour == 0
     return {
         "usage_hours": sum(row[0] is not None for row in readings),
         "partial_hours": len(candidates) - len(readings),
@@ -85,9 +94,16 @@ def compare(ledger, hours, daily, stream, start, end):
         "reported_eur": round(sum(day_costs or costs), 4) if day_costs or costs else None,
         "cost_source": "daily" if day_costs else "hourly" if costs else None,
         "matched_days": len(pairs),
-        "engie_kwh": round(sum(a for a, _ in pairs), 4) if pairs else None,
-        "fluvius_kwh": round(sum(b for _, b in pairs), 4) if pairs else None,
-        "days_different_by_over_0_01_kwh": sum(abs(a-b) > .01 for a, b in pairs),
+        "engie_kwh": round(sum(a for _, a, _ in pairs), 4) if pairs else None,
+        "fluvius_kwh": round(sum(b for _, _, b in pairs), 4) if pairs else None,
+        "days_different_by_over_0_01_kwh": sum(abs(a-b) > .01 for _, a, b in pairs),
+        "first_matched_date": pairs[0][0] if pairs else None,
+        "last_matched_date": pairs[-1][0] if pairs else None,
+        "midnight_aligned_gas_days": aligned_gas,
+        "daily_differences": [
+            {"date": day, "engie_kwh": round(a, 4), "fluvius_kwh": round(b, 4)}
+            for day, a, b in pairs
+        ],
     }
 
 
