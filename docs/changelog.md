@@ -1,5 +1,10 @@
 # Release notes
 
+## v0.4.9
+
+- Shows 30 days of day and night import costs and export compensation, using the Fluvius ledger to leave gaps for incomplete days.
+- Removes duplicate electricity estimates and the separate rate list from Energy & Costs.
+
 ## v0.4.8
 
 - Keeps recent all-zero electricity days out of automatic cost estimates while Fluvius may still revise them.

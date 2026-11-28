@@ -97,6 +97,24 @@ class FluviusStatistics:
             self._import()
             self._needs_import = False
 
+    def published_electricity_day(self, start: datetime, end: datetime) -> dict[str, float] | None:
+        """Get an actual full-day summary or a contiguous set of meter intervals."""
+        daily = self._data["days"].get(start.isoformat())
+        fallback = daily["metrics"] if daily and datetime.fromisoformat(daily["end"]) == end else None
+        cursor = start
+        totals = dict.fromkeys(METRICS, 0.0)
+        while cursor < end:
+            interval = self._data["intervals"].get(cursor.isoformat())
+            if not interval:
+                return fallback
+            next_cursor = datetime.fromisoformat(interval["end"])
+            if not cursor < next_cursor <= end:
+                return fallback
+            for metric, value in interval["metrics"].items():
+                totals[metric] += value
+            cursor = next_cursor
+        return totals
+
     def _hours(self) -> dict[datetime, dict[str, float]]:
         hours: dict[datetime, dict[str, float]] = defaultdict(lambda: dict.fromkeys(METRICS, 0.0))
         intervals = {datetime.fromisoformat(k): v for k, v in self._data["intervals"].items()}

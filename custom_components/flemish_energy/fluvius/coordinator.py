@@ -60,6 +60,11 @@ class FluviusEnergyDataUpdateCoordinator(DataUpdateCoordinator[FluviusCoordinato
         self._sharing_statistics = sharing_statistics
         self._energy_sharing = energy_sharing
 
+    @property
+    def meter_statistics(self) -> FluviusStatistics | None:
+        """Return the ledger used to distinguish published readings from padding."""
+        return self._statistics
+
     async def _async_update_data(self) -> FluviusCoordinatorData:
         summaries, peaks, intervals = [], [], []
         errors = []

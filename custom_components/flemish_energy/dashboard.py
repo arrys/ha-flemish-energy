@@ -2,6 +2,7 @@
 
 import json
 import logging
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
@@ -10,14 +11,18 @@ from homeassistant.components.lovelace import LOVELACE_DATA
 from homeassistant.components.lovelace.dashboard import LovelaceConfig
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.statistics import list_statistic_ids
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.json import cached_json_fragment
 
-from .const import DOMAIN, ENTRY_KIND, PIDPA_METER, PRICE, STATISTIC, WATER_SENSOR
-from .electricity import SERIES, electricity_meter, electricity_series, engie_tariff_rows
+from .const import DOMAIN, ENTRY_KIND, FLUVIUS_METER, PIDPA_METER, PRICE, STATISTIC, WATER_SENSOR
+from .coordinator import current_rate
+from .cost_history import cost_history_table
+from .electricity import (
+    SERIES, TARIFF_METRICS, electricity_meter, electricity_series, engie_tariff_entities,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -28,7 +33,7 @@ WATER_ICON = "mdi:water"
 
 ESTIMATES = """Each estimate values published usage for the displayed day at the current contract rate.
 
-{% for entity in integration_entities('flemish_energy') | sort %}
+{% for entity in ENTITY_IDS %}
 {% if state_attr(entity, 'flemish_energy_estimate') %}
 {% set day = state_attr(entity, 'usage_date') %}
 {% set usage = state_attr(entity, 'usage_kwh') %}
@@ -50,37 +55,6 @@ Estimate unavailable.
 Add a meter and rate through the Flemish Energy setup wizard.
 {% endfor %}
 """
-
-TARIFF_ESTIMATES = """\
-{% set selected = namespace(entity=none) %}
-{% for entity in ENTITY_IDS %}
-{% if selected.entity is none and (state_attr(entity, 'electricity_costs') is mapping or state_attr(entity, 'provisional_electricity_day')) %}
-{% set selected.entity = entity %}
-{% endif %}
-{% endfor %}
-{% set provisional = state_attr(selected.entity, 'provisional_electricity_day') if selected.entity else none %}
-{% if selected.entity and state_attr(selected.entity, 'electricity_costs') is mapping %}
-{% set amounts = state_attr(selected.entity, 'electricity_costs') %}
-{% macro euros(metric) -%}
-{{ '€%.2f' | format(amounts[metric]) if metric in amounts else 'Unavailable' }}
-{%- endmacro %}
-**{{ state_attr(selected.entity, 'usage_date') }}** · Estimated at current ENGIE rates{% if state_attr(selected.entity, 'electricity_costs_excl_vat') %} excl. VAT{% endif %}.
-
-| Tariff | Import cost | Export compensation |
-| --- | ---: | ---: |
-| Day / peak | {{ euros('consumption_high') }} | {{ euros('injection_high') }} |
-| Night / off-peak | {{ euros('consumption_low') }} | {{ euros('injection_low') }} |
-{% if provisional %}
-
-{{ provisional }} is still within the publication window and currently reports zero import and export.
-{% endif %}
-{% elif provisional %}
-Waiting for readings for **{{ provisional }}**. Fluvius currently reports zero import and export for this recent day.
-{% else %}
-Waiting for readings and matching ENGIE tariff rates.
-{% endif %}
-"""
-
 
 class EnergyCostsDashboard(LovelaceConfig):
     """Build the dashboard from the integration's loaded entries."""
@@ -110,6 +84,7 @@ class EnergyCostsDashboard(LovelaceConfig):
 
     async def async_load(self, force: bool) -> dict[str, Any]:
         charts = []
+        other_estimates = []
         electricity = {}
         water_cards = []
         for entry in sorted(self.sources.values(), key=lambda item: item.title.casefold()):
@@ -124,6 +99,10 @@ class EnergyCostsDashboard(LovelaceConfig):
                 electricity.setdefault(meter, []).append(entry)
             else:
                 charts.append(self._usage_chart(entry.data[STATISTIC], entry.title))
+                if entity_id := er.async_get(self.hass).async_get_entity_id(
+                    "sensor", DOMAIN, f"{entry.entry_id}_estimate"
+                ):
+                    other_estimates.append(entity_id)
 
         sections = []
         if electricity:
@@ -140,14 +119,14 @@ class EnergyCostsDashboard(LovelaceConfig):
                     *charts,
                 ],
             })
-        if charts or electricity:
+        if other_estimates:
             sections.append({
                 "type": "grid",
                 "cards": [
                     {"type": "heading", "heading": "Current-rate estimates"},
                     {
                         "type": "markdown",
-                        "content": ESTIMATES,
+                        "content": ESTIMATES.replace("ENTITY_IDS", json.dumps(other_estimates)),
                         "grid_options": {"columns": "full"},
                     },
                 ],
@@ -205,30 +184,37 @@ class EnergyCostsDashboard(LovelaceConfig):
                 "expand_legend": True,
                 "min_y_axis": 0,
             })
-            if rates := engie_tariff_rows(self.hass, meter, (entry.data[PRICE] for entry in entries)):
-                registry = er.async_get(self.hass)
-                estimate_entities = [
-                    entity_id
-                    for entry in entries
-                    if (entity_id := registry.async_get_entity_id(
-                        "sensor", DOMAIN, f"{entry.entry_id}_estimate"
-                    ))
-                ]
-                if estimate_entities:
-                    cards.append({
-                        "type": "markdown",
-                        "title": "Estimated electricity costs and compensation",
-                        "content": TARIFF_ESTIMATES.replace("ENTITY_IDS", json.dumps(estimate_entities)),
-                        "grid_options": {"columns": "full"},
-                    })
-                cards.append({
-                    "type": "entities",
-                    "title": "Current ENGIE tariffs",
-                    "show_header_toggle": False,
-                    "entities": rates,
-                    "grid_options": {"columns": "full"},
-                })
+            tariffs, tax = engie_tariff_entities(
+                self.hass, meter, (entry.data[PRICE] for entry in entries)
+            )
+            rates = {
+                metric: rate
+                for metric, tariff in TARIFF_METRICS.items()
+                if tariff in tariffs and (rate := current_rate(self.hass, tariffs[tariff])) is not None
+            }
+            ledger = self._electricity_ledger(meter)
+            content = (
+                cost_history_table(ledger, rates, datetime.now(UTC))
+                if ledger and rates
+                else "Waiting for published meter readings and matching ENGIE day and night rates."
+            )
+            title = "Import cost and export compensation · 30 days"
+            cards.append({
+                "type": "markdown",
+                "title": title + (" (excl. VAT)" if tax else ""),
+                "content": content,
+                "grid_options": {"columns": "full"},
+            })
         return cards
+
+    def _electricity_ledger(self, meter: str):
+        for entry in self.hass.config_entries.async_entries(DOMAIN):
+            if entry.data.get(ENTRY_KIND) != FLUVIUS_METER or entry.state is not ConfigEntryState.LOADED:
+                continue
+            ledger = entry.runtime_data.coordinator.meter_statistics
+            if ledger and f"{DOMAIN}:{ledger.prefix}" == meter:
+                return ledger
+        return None
 
     @staticmethod
     def _usage_chart(source: str, title: str) -> dict[str, Any]:
