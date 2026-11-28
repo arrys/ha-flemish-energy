@@ -1,0 +1,29 @@
+read_bill_history:
+  name: Read bill history
+  description: Returns the daily meter readings, peaks, and period configuration used by the Energy & Costs dashboard.
+
+import_engie_history:
+  name: Import ENGIE history
+  description: Imports ENGIE usage and costs for matching meters and compares them with Fluvius.
+  fields:
+    start_date:
+      name: Start date
+      description: First day to import. Defaults to 30 days before the end date.
+      selector:
+        date: {}
+    end_date:
+      name: End date
+      description: First day excluded from the import. Defaults to today.
+      selector:
+        date: {}
+    resolution:
+      name: Resolution
+      description: Size of the intervals requested from ENGIE.
+      default: hourly
+      selector:
+        select:
+          options:
+            - label: Hourly
+              value: hourly
+            - label: Daily
+              value: daily

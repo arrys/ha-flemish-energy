@@ -1,5 +1,9 @@
 # Release notes
 
+## v0.4.37
+
+- Provides Home Assistant action descriptions for ENGIE history imports and bill history diagnostics.
+
 ## v0.4.36
 
 - Uses the native Home Assistant Energy date-range card with navigation arrows and applies its inclusive range across bill and usage panels.
