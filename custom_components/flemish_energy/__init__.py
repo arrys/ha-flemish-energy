@@ -12,6 +12,7 @@ from homeassistant.exceptions import ServiceValidationError
 from .coordinator import create_coordinator
 from .const import DOMAIN, ENTRY_KIND, FLUVIUS_METER, PIDPA_METER
 from .dashboard import async_add_dashboard_source, async_remove_dashboard_source
+from .engie_history import async_register_engie_history
 from .fluvius import async_setup_entry as async_setup_meter
 
 
@@ -21,7 +22,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     await hass.http.async_register_static_paths([
         StaticPathConfig(url, str(Path(__file__).with_name("grid-card.js")), False)
     ])
-    add_extra_js_url(hass, f"{url}?v=0.4.24")
+    add_extra_js_url(hass, f"{url}?v=0.4.25")
 
     async def async_read_bill_history(call: ServiceCall) -> dict:
         user_id = call.context.user_id
@@ -47,6 +48,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     hass.services.async_register(
         DOMAIN, "read_bill_history", async_read_bill_history, supports_response=SupportsResponse.ONLY
     )
+    async_register_engie_history(hass)
     return True
 
 

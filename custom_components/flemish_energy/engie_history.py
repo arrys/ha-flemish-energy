@@ -1,0 +1,159 @@
+"""Keep authenticated ENGIE history separate from Fluvius billing inputs."""
+from asyncio import Lock
+from datetime import UTC, datetime, time, timedelta
+from math import isfinite
+
+import voluptuous as vol
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.core import SupportsResponse
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.storage import Store
+
+from .const import DOMAIN, ENTRY_KIND, FLUVIUS_METER
+from .estimate import BRUSSELS
+from .fluvius.const import CONF_EAN, CONF_METER_TYPE, GAS_DAY_START_HOUR, METER_TYPE_GAS
+
+STREAMS = {
+    "electricity": ("import", "export"),
+    "gas": ("gas",),
+}
+
+
+def number(obj, name):
+    value = getattr(obj, name, None)
+    return value if isinstance(value, (float, int)) and isfinite(value) else None
+
+
+def supplier_hours(items, begin, finish):
+    for item in items:
+        if item.partial_data or item.start.tzinfo is None or item.end.tzinfo is None:
+            continue
+        start, end = item.start.astimezone(UTC), item.end.astimezone(UTC)
+        if not (begin <= start < end <= finish and end - start == timedelta(hours=1)):
+            continue
+        if start.minute or start.second or start.microsecond:
+            continue
+        yield start.isoformat(), {
+            "import": [number(getattr(item.energy, "offtake", None), "kwh_sum"),
+                       number(getattr(item.costs, "offtake", None), "amount_sum")],
+            "export": [number(getattr(item.energy, "injection", None), "kwh_sum"),
+                       number(getattr(item.costs, "injection", None), "amount_sum")],
+            "gas": [number(item.gas, "kwh"), number(item.gas, "cost")],
+        }
+
+
+def boundary(day, hour=0):
+    return datetime.combine(day, time(hour), BRUSSELS).astimezone(UTC)
+
+
+def compare(ledger, hours, stream, start, end):
+    hour = GAS_DAY_START_HOUR if stream == "gas" else 0
+    first, last = boundary(start, hour).isoformat(), boundary(end, hour).isoformat()
+    readings = [values for stamp, values in hours.items() if first <= stamp < last]
+    costs = [cost for _, cost in readings if cost is not None]
+    pairs = []
+    for i in range((end - start).days):
+        day = start + timedelta(days=i)
+        left, right = boundary(day, hour), boundary(day + timedelta(days=1), hour)
+        count = int((right - left) / timedelta(hours=1))
+        slots = [hours.get((left + timedelta(hours=j)).isoformat(), [None])[0] for j in range(count)]
+        if any(value is None for value in slots):
+            continue
+        meter = ledger.published_electricity_day(left, right)
+        key = "injection_total" if stream == "export" else "consumption_total"
+        if meter is not None and key in meter:
+            pairs.append((sum(slots), meter[key]))
+    return {
+        "usage_hours": sum(usage is not None for usage, _ in readings),
+        "cost_hours": len(costs),
+        "reported_eur": round(sum(costs), 4) if costs else None,
+        "matched_days": len(pairs),
+        "engie_kwh": round(sum(a for a, _ in pairs), 4) if pairs else None,
+        "fluvius_kwh": round(sum(b for _, b in pairs), 4) if pairs else None,
+        "days_different_by_over_0_01_kwh": sum(abs(a-b) > .01 for a, b in pairs),
+    }
+
+
+def matched_groups(hass):
+    agreements = {}
+    for entry in hass.config_entries.async_entries("engie_be"):
+        if entry.state is not ConfigEntryState.LOADED:
+            continue
+        runtime = entry.runtime_data
+        for ban, household in getattr(runtime, "households", {}).items():
+            for ean in getattr(household.prices.data, "eans", ()):
+                agreements.setdefault(ean[:18], []).append((entry.entry_id, ban, runtime.relations.client))
+    meters = {}
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if entry.state is ConfigEntryState.LOADED and entry.data.get(ENTRY_KIND) == FLUVIUS_METER:
+            meters.setdefault(entry.data.get(CONF_EAN), []).append(entry)
+    groups = {}
+    for ean, entries in meters.items():
+        matches = agreements.get(ean, [])
+        if len(entries) != 1 or len(matches) != 1:
+            continue
+        entry = entries[0]
+        ledger = entry.runtime_data.coordinator.meter_statistics
+        fuel = "gas" if entry.data.get(CONF_METER_TYPE) == METER_TYPE_GAS else "electricity"
+        if ledger and ledger.unit == "kWh":
+            account, ban, client = matches[0]
+            group = groups.setdefault((account, ban), (client, []))
+            group[1].append((ean, fuel, ledger))
+    return groups
+
+
+def async_register_engie_history(hass):
+    store = Store(hass, 1, f"{DOMAIN}.engie_history")
+    report_store = Store(hass, 1, f"{DOMAIN}.engie_history_report")
+    lock = Lock()
+
+    async def async_import(call):
+        from aioengiebelgium import EngieBeError
+
+        user_id = call.context.user_id
+        user = await hass.auth.async_get_user(user_id) if user_id else None
+        if not user or not user.is_admin:
+            raise ServiceValidationError("An administrator is required to import ENGIE history")
+        today = datetime.now(BRUSSELS).date()
+        end = call.data.get("end_date", today)
+        start = call.data.get("start_date", end - timedelta(days=30))
+        if end > today or not 0 < (end - start).days <= 366:
+            raise ServiceValidationError("Select a past range between 1 and 366 days")
+        groups = matched_groups(hass)
+        if not groups:
+            raise ServiceValidationError("No unambiguous ENGIE agreement and Fluvius meter match")
+        async with lock:
+            data = await store.async_load() or {}
+            result = []
+            for (_, ban), (client, links) in groups.items():
+                for i in range(0, (end - start).days, 30):
+                    left = start + timedelta(days=i)
+                    right = min(end, left + timedelta(days=30))
+                    try:
+                        response = await client.async_get_usage_details(ban, left, right)
+                    except EngieBeError as err:
+                        raise ServiceValidationError("ENGIE could not supply historical usage") from err
+                    rows = dict(supplier_hours(response.items, boundary(left), boundary(right)))
+                    for ean, fuel, _ in links:
+                        stored = data.setdefault(ean, {})
+                        for stream in STREAMS[fuel]:
+                            hours = stored.setdefault(stream, {})
+                            for stamp, values in rows.items():
+                                if any(value is not None for value in values[stream]):
+                                    hours[stamp] = values[stream]
+                for ean, fuel, ledger in links:
+                    result.append({"meter_suffix": ean[-4:], "streams": {
+                        stream: compare(ledger, data[ean][stream], stream, start, end)
+                        for stream in STREAMS[fuel]
+                    }})
+            report = {"start": start.isoformat(), "end_exclusive": end.isoformat(), "meters": result}
+            await store.async_save(data)
+            await report_store.async_save(report)
+        return report
+
+    hass.services.async_register(
+        DOMAIN, "import_engie_history", async_import,
+        schema=vol.Schema({vol.Optional("start_date"): cv.date, vol.Optional("end_date"): cv.date}),
+        supports_response=SupportsResponse.ONLY,
+    )

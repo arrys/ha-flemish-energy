@@ -1,5 +1,9 @@
 # Release notes
 
+## v0.4.25
+
+- Adds the administrator action `flemish_energy.import_engie_history` to import supplier hours and reported amounts for matching meters. The end date is exclusive. ENGIE readings are stored separately from the Fluvius billing ledger.
+
 ## v0.4.24
 
 - Shows an upcoming 30-day forecast in the rolling view and reserves the year-end total for the yearly view.

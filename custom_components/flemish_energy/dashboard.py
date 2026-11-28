@@ -16,6 +16,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.json import cached_json_fragment
+from homeassistant.helpers.storage import Store
 
 from .const import DOMAIN, ENTRY_KIND, FLUVIUS_METER, PIDPA_METER, PRICE, STATISTIC, WATER_SENSOR
 from .cost_history import daily_tariff_rates, electricity_history, gas_history
@@ -138,6 +139,24 @@ class EnergyCostsDashboard(LovelaceConfig):
             })
         if gas_cards:
             sections.append({"type": "grid", "column_span": 2, "cards": gas_cards})
+        report = await Store(self.hass, 1, f"{DOMAIN}.engie_history_report").async_load()
+        if report:
+            lines = [
+                f"Imported {report['start']} through {report['end_exclusive']} (end excluded).",
+                "",
+                "| Stream | Matched days | ENGIE kWh | Fluvius kWh | ENGIE reported € |",
+                "| --- | ---: | ---: | ---: | ---: |",
+            ]
+            for meter in report["meters"]:
+                for stream, row in meter["streams"].items():
+                    values = [row[key] for key in ("engie_kwh", "fluvius_kwh", "reported_eur")]
+                    columns = " | ".join(f"{value:.2f}" if value is not None else "—" for value in values)
+                    lines.append(f"| {stream.title()} · …{meter['meter_suffix']} | {row['matched_days']} | {columns} |")
+            lines += ["", "ENGIE costs are shown separately for comparison. Bill totals use Fluvius usage."]
+            sections.append({"type": "grid", "column_span": 2, "cards": [{
+                "type": "markdown", "title": "ENGIE history comparison",
+                "content": "\n".join(lines), "grid_options": {"columns": "full"},
+            }]})
         if charts:
             sections.append({
                 "type": "grid",
