@@ -1,5 +1,9 @@
 # Release notes
 
+## v0.4.23
+
+- Shows month-end and year-end bill forecasts using recent consumption and comparable prior-year readings when available.
+
 ## v0.4.22
 
 - Backfills native intervals when daily summaries are missing on Brussels clock-change days.

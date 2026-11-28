@@ -84,6 +84,52 @@ function estimateBill({ electricity, gas }, peaks, annualGas, fund, period = "")
     electricityRows, gasRows, electricity: sum(electricityRows), gas: sum(gasRows) };
 }
 
+function forecastBill(bill, peaks, annualGas, fund, month) {
+  const period = month ?? billTariff.end.slice(0, 4);
+  const current = estimateBill(bill, peaks, annualGas, fund, period);
+  const monthEnd = month ? new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)), 0))
+    .toISOString().slice(0, 10) : billTariff.end;
+  const end = monthEnd < billTariff.end ? monthEnd : billTariff.end;
+  if (!current || current.latest >= end) return null;
+
+  const projected = { electricity: [...bill.electricity], gas: [...bill.gas] };
+  const seasonality = new Set();
+  const forecastDays = [];
+  for (let date = new Date(current.latest + "T00:00:00Z");;) {
+    date.setUTCDate(date.getUTCDate() + 1);
+    const day = date.toISOString().slice(0, 10);
+    if (day > end) break;
+    forecastDays.push(day);
+  }
+  const cutoff = new Date(current.latest + "T00:00:00Z");
+  cutoff.setUTCDate(cutoff.getUTCDate() - 29);
+  for (const fuel of ["electricity", "gas"]) {
+    const complete = bill[fuel].filter(({usage}) => usage.every(Number.isFinite));
+    const recent = complete.filter(({date}) => date >= cutoff.toISOString().slice(0, 10) && date <= current.latest);
+    if (recent.length < 14) return null;
+    const average = recent[0].usage.map((_, i) => recent.reduce((sum, day) => sum + day.usage[i], 0) / recent.length);
+    const prior = new Map(complete.map(({date, usage}) => [date, usage]));
+    const priorYear = date => Number(date.slice(0, 4)) - 1 + date.slice(4);
+    const baseline = recent.map(({date}) => prior.get(priorYear(date))).filter(Boolean);
+    // A zero-only baseline cannot be used to calculate a seasonal ratio.
+    const baselineImport = baseline.reduce((sum, row) => sum + row[0] + (row[1] ?? 0), 0);
+    const seasonal = baseline.length >= 14 && baselineImport > 0;
+    const scale = seasonal ? (average[0] + (average[1] ?? 0)) / (baselineImport / baseline.length) : 0;
+    const known = new Set(complete.map(({date}) => date));
+    for (const date of forecastDays) {
+      if (known.has(date)) continue;
+      const history = seasonal ? prior.get(priorYear(date)) : null;
+      if (history) seasonality.add(fuel);
+      projected[fuel].push({ date, usage: history ? history.map(value => value * scale) : average });
+    }
+    // Remove unavailable rows replaced by projections and retain chronological order.
+    projected[fuel] = [...new Map(projected[fuel].map(day => [day.date, day])).values()]
+      .sort((a, b) => a.date.localeCompare(b.date));
+  }
+  const total = estimateBill(projected, peaks, annualGas, fund, period);
+  return { ...total, end, forecastDays: forecastDays.length, seasonality: [...seasonality] };
+}
+
 const localDate = new Intl.DateTimeFormat("en-CA", {
   timeZone: "Europe/Brussels", year: "numeric", month: "2-digit", day: "2-digit",
 });
@@ -164,6 +210,9 @@ class FlemishEnergyGridCard extends HTMLElement {
     const selection = options.includes(this.billSelection) ? this.billSelection : options[0];
     const result = settings && !subdaily ? estimateBill(bill, peaks, settings.annualGas, settings.fund,
       view === "rolling" ? "" : selection ?? "unavailable") : null;
+    const month = view === "month" ? selection : undefined;
+    const forecast = result && (view === "rolling" || view === "year" || month === periods[0])
+      ? forecastBill(bill, peaks, settings.annualGas, settings.fund, month) : null;
     const intervals = settings && subdaily ? usageCosts(bill, settings.annualGas, view, selection) : [];
     const expected = view === "year" ? (Number(selection) % 4 === 0 ? 366 : 365) :
       view === "month" && selection ? new Date(Date.UTC(Number(selection.slice(0, 4)), Number(selection.slice(5)), 0)).getUTCDate() : 30;
@@ -179,6 +228,7 @@ class FlemishEnergyGridCard extends HTMLElement {
         .totals div { background: var(--secondary-background-color); border-radius: 12px; padding: 12px; }
         .totals div:first-child { border: 1px solid var(--primary-color); }
         .totals dt { font-size: .875rem; }
+        .totals small { display: block; margin-top: 7px; color: var(--secondary-text-color); }
         .totals dd { margin: 4px 0 0; font-size: 1.45rem; font-weight: 600; font-variant-numeric: tabular-nums; }
         form { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin: 12px 0; }
         select, input, button { font: inherit; color: var(--primary-text-color); background: var(--card-background-color);
@@ -205,10 +255,17 @@ class FlemishEnergyGridCard extends HTMLElement {
         </nav>` : ""}
         ${result ? `
           <dl class="totals">
-            <div><dt>Combined</dt><dd>${money.format(result.electricity + result.gas)}</dd></div>
-            <div><dt>Electricity</dt><dd>${money.format(result.electricity)}</dd></div>
-            <div><dt>Gas</dt><dd>${money.format(result.gas)}</dd></div>
+            ${[
+              ["Combined", result.electricity + result.gas, forecast && forecast.electricity + forecast.gas],
+              ["Electricity", result.electricity, forecast?.electricity],
+              ["Gas", result.gas, forecast?.gas],
+            ].map(([name, actual, projected]) => `<div><dt>${name}</dt><dd>${money.format(actual)}
+              ${projected != null ? `<small>${money.format(projected)} forecast through ${forecast.end}</small>` : ""}
+            </dd></div>`).join("")}
           </dl>
+          ${forecast ? `<p class="muted">Forecast adds ${forecast.forecastDays} days after the latest shared reading.
+            ${forecast.seasonality.length ? `Uses comparable prior-year readings where available for ${forecast.seasonality.join(" and ")}.` : "Comparable prior-year usage was unavailable."}
+            Remaining projected days use recent usage. Past gaps are excluded. The capacity charge uses published peaks.</p>` : ""}
           <p class="muted">${result.days} of ${expected} complete days through ${result.latest}. Electricity: ${result.electricityDays} days available. Gas: ${result.gasDays} days available.</p>
         ` : ""}
         <details ${settings ? "" : "open"}><summary>Tariff settings</summary>

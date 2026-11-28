@@ -199,6 +199,14 @@ class FluviusApiClient:
         token = await self._async_get_access_token()
         payload = await self._fetch_raw_consumption(token, days_back=366)
         summaries = self._summaries_from_payload(payload)
+        # Include the prior-year comparison for the recent usage baseline.
+        end = self.history_end - timedelta(days=366)
+        try:
+            prior = await self._fetch_raw_consumption(token, days_back=45, end=end)
+        except FluviusApiError:
+            LOGGER.debug("Fluvius seasonal comparison is unavailable", exc_info=True)
+        else:
+            summaries = self._summaries_from_payload(prior) + summaries
         complete_days = {(day.start, day.end) for day in summaries}
         intervals = []
         for offset in range(366, 0, -1):
@@ -433,12 +441,14 @@ class FluviusApiClient:
         except Exception:  # noqa: BLE001 - token storage must never break auth
             LOGGER.debug("Unable to persist Fluvius tokens", exc_info=True)
 
-    async def _fetch_raw_consumption(self, access_token: str, *, days_back: int | None = None) -> list[dict[str, Any]]:
+    async def _fetch_raw_consumption(
+        self, access_token: str, *, days_back: int | None = None, end: datetime | None = None
+    ) -> list[dict[str, Any]]:
         # Daily summaries must stay daily even when detailed history is enabled.
         return await self._request_history(
             access_token,
             {
-                **self._build_history_range(days_back),
+                **self._build_history_range(days_back, end),
                 "granularity": DEFAULT_GRANULARITY,
             },
         )
@@ -614,8 +624,10 @@ class FluviusApiClient:
     def detailed_history(self) -> bool:
         return str(self._options.get(CONF_GRANULARITY, DEFAULT_GRANULARITY)) != DEFAULT_GRANULARITY
 
-    def _build_history_range(self, days_back: int | None = None) -> dict[str, str]:
-        end = self.history_end
+    def _build_history_range(
+        self, days_back: int | None = None, end: datetime | None = None
+    ) -> dict[str, str]:
+        end = end or self.history_end
         hour = GAS_DAY_START_HOUR if self._meter_type == METER_TYPE_GAS else 0
         boundary = end.replace(hour=hour, minute=0, second=0, microsecond=0)
         if boundary > end:
