@@ -1,5 +1,9 @@
 # Release notes
 
+## v0.4.21
+
+- Adds an administrator-only action to inspect the daily inputs and peaks used by the bill card.
+
 ## v0.4.20
 
 - Backfills daily Fluvius readings for bill estimates and aligns gas history with the 06:00 gas-day boundary. Shows per-meter coverage.

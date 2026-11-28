@@ -6,10 +6,11 @@ from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, ServiceCall, SupportsResponse
+from homeassistant.exceptions import ServiceValidationError
 
 from .coordinator import create_coordinator
-from .const import ENTRY_KIND, FLUVIUS_METER, PIDPA_METER
+from .const import DOMAIN, ENTRY_KIND, FLUVIUS_METER, PIDPA_METER
 from .dashboard import async_add_dashboard_source, async_remove_dashboard_source
 from .fluvius import async_setup_entry as async_setup_meter
 
@@ -20,7 +21,32 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     await hass.http.async_register_static_paths([
         StaticPathConfig(url, str(Path(__file__).with_name("grid-card.js")), False)
     ])
-    add_extra_js_url(hass, f"{url}?v=0.4.20")
+    add_extra_js_url(hass, f"{url}?v=0.4.21")
+
+    async def async_read_bill_history(call: ServiceCall) -> dict:
+        user_id = call.context.user_id
+        user = await hass.auth.async_get_user(user_id) if user_id else None
+        if user is None or not user.is_admin:
+            raise ServiceValidationError("An administrator is required to read bill history")
+        dashboard = hass.data.get(DOMAIN)
+        if dashboard is None:
+            return {}
+        config = await dashboard.async_load(False)
+        for section in config["views"][0]["sections"]:
+            for card in section["cards"]:
+                if "bill" not in card:
+                    continue
+                peak = hass.states.get(card["peak_entity"])
+                return {
+                    "electricity": card["bill"]["electricity"],
+                    "gas": card["bill"]["gas"],
+                    "peaks": peak.attributes.get("monthly_peaks_kw", {}) if peak else {},
+                }
+        return {}
+
+    hass.services.async_register(
+        DOMAIN, "read_bill_history", async_read_bill_history, supports_response=SupportsResponse.ONLY
+    )
     return True
 
 
