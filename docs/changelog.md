@@ -1,5 +1,9 @@
 # Release notes
 
+## v0.4.18
+
+- Shows the combined bill estimate and both subtotals up front, accepts zero annual gas usage, and retains complete zero-usage gas days.
+
 ## v0.4.17
 
 - Adds an opt-in total bill estimate for the February 2026 ENGIE Easy Vast tariff and Fluvius Zenne-Dijle, with an itemized breakdown for electricity and gas.

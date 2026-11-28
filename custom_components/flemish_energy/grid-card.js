@@ -66,7 +66,7 @@ function estimateBill({ electricity, gas }, peaks, annualGas, fund) {
   ];
   const [gasNetworkFixed, gasNetworkRate] = annualGas <= 5000 ? [18.40, .02602] :
     annualGas <= 150000 ? [97.72, .01017] : [660.65, .00641];
-  const lowShare = Math.min(1, 12000 / annualGas);
+  const lowShare = annualGas <= 12000 ? 1 : 12000 / annualGas;
   const gasRows = [
     ["Energy", gasKwh * g.energy],
     ["Network charge", gasNetworkFixed * factor + gasNetworkRate * gasKwh],
@@ -111,40 +111,58 @@ class FlemishEnergyGridCard extends HTMLElement {
     this.shadowRoot.innerHTML = `
       <style>
         section { padding: 16px; }
-        form { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+        header { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
+        header strong { font-size: 1.25rem; }
+        .muted { color: var(--secondary-text-color); font-size: .9rem; }
+        .totals { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin: 16px 0; }
+        .totals div { background: var(--secondary-background-color); border-radius: 12px; padding: 12px; }
+        .totals div:first-child { border: 1px solid var(--primary-color); }
+        .totals dt { font-size: .875rem; }
+        .totals dd { margin: 4px 0 0; font-size: 1.45rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+        form { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin: 12px 0; }
+        select, input, button { font: inherit; color: var(--primary-text-color); background: var(--card-background-color);
+          border: 1px solid var(--divider-color); padding: 6px 8px; border-radius: 6px; }
         label { display: grid; gap: 4px; }
         details { margin: 10px 0; }
         details div { display: flex; justify-content: space-between; gap: 12px; }
-        .total { font-size: 1.5em; }
+        summary { cursor: pointer; padding: 6px 0; }
       </style>
       <ha-card><section>
-        <strong>Total bill estimate</strong>
-        <p>ENGIE Easy Vast · February 2026 · Fluvius Zenne-Dijle · Digital meter · VAT included</p>
+        <header><strong>Total bill estimate</strong><span class="muted">VAT included</span></header>
+        <p class="muted">ENGIE Easy Vast · February 2026 · Fluvius Zenne-Dijle</p>
+        ${result ? `
+          <dl class="totals">
+            <div><dt>Combined</dt><dd>${money.format(result.electricity + result.gas)}</dd></div>
+            <div><dt>Electricity</dt><dd>${money.format(result.electricity)}</dd></div>
+            <div><dt>Gas</dt><dd>${money.format(result.gas)}</dd></div>
+          </dl>
+          <p class="muted">${result.days} of 30 complete days through ${result.latest}. Both meters must have complete readings.</p>
+        ` : ""}
+        <details ${settings ? "" : "open"}><summary>Tariff settings</summary>
         <form>
-          <label>Estimated annual gas usage (kWh)
-            <input name="annualGas" type="number" min="1" max="1000000" required>
+          <label>Annual gas usage (kWh)
+            <input name="annualGas" type="number" min="0" max="1000000" required>
+            <small>0–5,000 kWh selects the lowest network band.</small>
           </label>
           <label>Flemish energy fund
-            <select name="fund"><option value="0">Residence at supply address</option>
-              <option value="10.07">No residence at supply address</option></select>
+            <select name="fund"><option value="0">Principal residence</option>
+              <option value="10.07">Other residence</option></select>
           </label>
           <button type="submit">Use this tariff</button>
-        </form>
+        </form></details>
         ${result ? `
-          <p class="total"><b>${money.format(result.electricity + result.gas)}</b></p>
-          <p>${result.days} of 30 days included through ${result.latest}. Both meters must have complete readings.</p>
-          <details><summary>Electricity after export compensation · ${money.format(result.electricity)}</summary>
+          <details><summary>Electricity breakdown</summary>
             ${details(result.electricityRows)}
             <p>Estimated billed peak ${result.averagePeak.toFixed(3)} kW from ${result.months} published months.</p>
           </details>
-          <details><summary>Gas · ${money.format(result.gas)}</summary>${details(result.gasRows)}</details>
+          <details><summary>Gas breakdown</summary>${details(result.gasRows)}</details>
           <p>Annual fees are prorated. Assumes annual electricity import up to 20,000 kWh.
             Welcome discounts, advances and account adjustments are excluded.</p>
         ` : `<p>${settings ? "Waiting for complete meter readings and a published monthly peak." :
           "Select this tariff only if it matches your contract and network area."}</p>`}
       </section></ha-card>`;
     const form = this.shadowRoot.querySelector("form");
-    form.elements.annualGas.value = settings?.annualGas ?? "";
+    form.elements.annualGas.value = settings?.annualGas ?? 0;
     form.elements.fund.value = settings?.fund ?? 0;
     form.addEventListener("submit", event => {
       event.preventDefault();

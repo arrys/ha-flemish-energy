@@ -52,8 +52,6 @@ def gas_history(ledger, rates: dict[date, float], now: datetime, start_hour: int
         end = datetime.combine(day + timedelta(days=1), time(start_hour), BRUSSELS).astimezone(UTC)
         readings = ledger.published_electricity_day(start, end)
         usage = readings.get("consumption_total") if readings is not None else None
-        if usage == 0 and offset <= ELECTRICITY_PUBLICATION_GRACE_DAYS:
-            usage = None
         days.append({
             "date": day.isoformat(),
             "usage": [usage],
