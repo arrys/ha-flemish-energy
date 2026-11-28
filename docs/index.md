@@ -34,7 +34,7 @@ The dashboard shows the current meter reading and daily usage from Home Assistan
 
 Energy & Costs combines electricity import and export in one daily chart per configured Fluvius electricity meter. The chart separates high and low tariff readings when both are available for a direction, or shows that direction’s total when a full split is unavailable. The current ENGIE tariff panel uses the contract linked to the estimate when it matches the meter’s EAN. These are current prices in EUR/kWh.
 
-The electricity cost chart covers the last 30 calendar days, excluding today. It prices day and night import and export separately using the current ENGIE rates at page load. Missing rates and incomplete days leave gaps. Select **Combine day and night** to view grid import and export totals.
+The electricity chart covers the last 30 calendar days, excluding today. Bars show kWh and lines show estimated euros at current ENGIE rates. Hover, tap, or focus a date to see its values. Missing rates and incomplete days leave gaps. Toggle **Combine day and night** on the card to switch between tariff detail and import and export totals.
 
 An electricity day with both total import and total export at zero is treated as provisional for the first two days after its calendar date. Automatic estimates skip provisional days. A fixed offset shows that readings are pending for the chosen day. Zero on an individual tariff remains valid, as does an all-zero day after the publication window.
 

@@ -1,5 +1,10 @@
 # Release notes
 
+## v0.4.11
+
+- Combines kWh and euro estimates on one interactive chart with separate axes.
+- Switches between day/night detail and totals on the same card.
+
 ## v0.4.10
 
 - Charts 30 days of day and night import costs and export compensation with gaps for incomplete readings.

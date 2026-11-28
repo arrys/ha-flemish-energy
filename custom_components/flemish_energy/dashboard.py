@@ -19,7 +19,7 @@ from homeassistant.helpers.json import cached_json_fragment
 
 from .const import DOMAIN, ENTRY_KIND, FLUVIUS_METER, PIDPA_METER, PRICE, STATISTIC, WATER_SENSOR
 from .coordinator import current_rate
-from .cost_history import cost_history_chart
+from .cost_history import electricity_history
 from .electricity import (
     SERIES, TARIFF_METRICS, electricity_meter, electricity_series, engie_tariff_entities,
 )
@@ -80,7 +80,7 @@ class EnergyCostsDashboard(LovelaceConfig):
         return "yaml"
 
     async def async_get_info(self) -> dict[str, Any]:
-        return {"mode": self.mode, "views": len((await self.async_load(False))["views"])}
+        return {"mode": self.mode, "views": 1}
 
     async def async_load(self, force: bool) -> dict[str, Any]:
         charts = []
@@ -140,19 +140,6 @@ class EnergyCostsDashboard(LovelaceConfig):
                 ],
             })
 
-        totals_view = []
-        if electricity:
-            totals_view.append(self._view_link("Day and night detail", "energy"))
-            for meter in electricity:
-                chart = self._usage_chart(meter, "Grid import and export totals")
-                chart["entities"] = [
-                    {"entity": f"{meter}_{metric}", "name": name, "color": color}
-                    for metric, name, color in (
-                        ("consumption_total", "Grid import", "#b45309"),
-                        ("injection_total", "Grid export", "#075985"),
-                    )
-                ]
-                totals_view.append(chart)
         return {
             "title": TITLE,
             "views": [
@@ -164,14 +151,7 @@ class EnergyCostsDashboard(LovelaceConfig):
                     "max_columns": 2,
                     "sections": sections,
                 },
-            ] + ([{
-                "title": "Grid totals",
-                "path": "grid-totals",
-                "icon": "mdi:chart-bar",
-                "type": "sections",
-                "max_columns": 2,
-                "sections": [{"type": "grid", "column_span": 2, "cards": totals_view}],
-            }] if totals_view else []),
+            ],
         }
 
     async def _async_electricity_cards(
@@ -190,7 +170,6 @@ class EnergyCostsDashboard(LovelaceConfig):
 
         cards: list[dict[str, Any]] = [
             {"type": "heading", "heading": "Electricity · 30 days", "icon": ICON},
-            self._view_link("Combine day and night", "grid-totals"),
         ]
         for meter, entries in meters.items():
             meter_id = meter.split(":", 1)[1].split("_electricity_", 1)[0]
@@ -199,12 +178,6 @@ class EnergyCostsDashboard(LovelaceConfig):
                 if len(meters) == 1
                 else f"Grid import and export · Meter …{meter_id[-4:].upper()}"
             )
-            cards.append({
-                **self._usage_chart(entries[0].data[STATISTIC], title),
-                "entities": electricity_series(meter, available),
-                "expand_legend": True,
-                "min_y_axis": 0,
-            })
             tariffs, tax = engie_tariff_entities(
                 self.hass, meter, (entry.data[PRICE] for entry in entries)
             )
@@ -214,30 +187,22 @@ class EnergyCostsDashboard(LovelaceConfig):
                 if tariff in tariffs and (rate := current_rate(self.hass, tariffs[tariff])) is not None
             }
             ledger = self._electricity_ledger(meter)
-            image = cost_history_chart(ledger, rates, datetime.now(UTC)) if ledger and rates else None
-            title = "Import cost and export compensation · 30 days"
-            cards.append({
-                "type": "heading",
-                "heading": title + (" (excl. VAT)" if tax else ""),
-                "grid_options": {"columns": "full"},
-            })
-            if image:
-                cards.append({"type": "picture", "image": image,
-                              "alt_text": "30-day estimated electricity costs and compensation",
-                              "grid_options": {"columns": "full"}})
-            cards.append({
-                "type": "markdown",
-                "content": "Estimated at current ENGIE rates. Gaps indicate incomplete readings or unavailable rates."
-                if image else "Waiting for complete readings and matching ENGIE rates.",
-                "grid_options": {"columns": "full"},
-            })
+            if ledger:
+                cards.append({
+                    "type": "custom:flemish-energy-grid-card",
+                    "title": title,
+                    "days": electricity_history(ledger, rates, datetime.now(UTC)),
+                    "excl_vat": bool(tax),
+                    "grid_options": {"columns": "full"},
+                })
+            else:
+                cards.append({
+                    **self._usage_chart(entries[0].data[STATISTIC], title),
+                    "entities": electricity_series(meter, available),
+                    "expand_legend": True,
+                    "min_y_axis": 0,
+                })
         return cards
-
-    def _view_link(self, name: str, path: str) -> dict[str, Any]:
-        return {
-            "type": "button", "name": name, "icon": "mdi:chart-bar",
-            "tap_action": {"action": "navigate", "navigation_path": f"/{self.url_path}/{path}"},
-        }
 
     def _electricity_ledger(self, meter: str):
         for entry in self.hass.config_entries.async_entries(DOMAIN):

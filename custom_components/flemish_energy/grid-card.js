@@ -1,0 +1,106 @@
+const labels = ["Day import", "Night import", "Day export", "Night export"];
+const colors = ["#b45309", "#f5a623", "#075985", "#38bdf8"];
+
+class FlemishEnergyGridCard extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this.combined = false;
+  }
+
+  setConfig(config) {
+    this.config = config;
+    this.render();
+  }
+
+  render() {
+    const { days, title, excl_vat: exclVat } = this.config;
+    const combined = this.combined;
+    const names = combined ? ["Import total", "Export total"] : labels;
+    const palette = combined ? [colors[0], colors[2]] : colors;
+    const values = days.map(({ usage, euros }) => {
+      const group = series => [0, 2].map(i =>
+        series[i] == null || series[i + 1] == null ? null : series[i] + series[i + 1]);
+      return combined ? [group(usage), group(euros)] : [usage, euros];
+    });
+    const scales = [0, 1].map(axis => {
+      const points = values.flatMap(value => value[axis]).filter(Number.isFinite);
+      const low = Math.min(0, ...points);
+      const high = Math.max(0, ...points);
+      return { low, span: high - low || 1 };
+    });
+    const y = (value, axis) => 223 - 190 * (value - scales[axis].low) / scales[axis].span;
+    const x = index => 76 + 24 * index;
+    const money = new Intl.NumberFormat(undefined, { style: "currency", currency: "EUR" });
+    const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+    const grid = Array.from({ length: 5 }, (_, i) => {
+      const row = 223 - i * 47.5;
+      return `<path d="M65 ${row}H784"/><text x="59" y="${row+4}" text-anchor="end">${number.format(scales[0].low + scales[0].span*i/4)}</text><text x="790" y="${row+4}">${money.format(scales[1].low + scales[1].span*i/4)}</text>`;
+    }).join("");
+    const marks = values.map(([usage, euros], index) => {
+      const bars = usage.map((value, i) => value == null ? "" :
+        `<rect x="${x(index) + i*4 - 7}" y="${Math.min(y(value, 0), y(0, 0))}" width="4" height="${Math.max(1, Math.abs(y(value, 0)-y(0, 0)))}" fill="${palette[i]}" opacity=".55"/>`).join("");
+      const lines = euros.map((value, i) => {
+        if (value == null) return "";
+        const previous = values[index - 1]?.[1][i];
+        const segment = previous == null ? "" :
+          `<path d="M${x(index-1)} ${y(previous, 1)}L${x(index)} ${y(value, 1)}" stroke="${palette[i]}" stroke-width="2" fill="none"/>`;
+        return segment + `<circle cx="${x(index)}" cy="${y(value, 1)}" r="2.5" fill="${palette[i]}"/>`;
+      }).join("");
+      const date = index % 5 === 0 || index === 29
+        ? `<text x="${x(index)}" y="245" text-anchor="middle">${days[index].date.slice(5)}</text>` : "";
+      return bars + lines + date;
+    }).join("");
+    this.shadowRoot.innerHTML = `
+      <style>
+        header, footer { padding: 12px 16px; }
+        header { display:flex; justify-content:space-between; gap:12px; align-items:center; flex-wrap:wrap; }
+        button { font:inherit; cursor:pointer; color:var(--primary-text-color); background:var(--secondary-background-color); border:1px solid var(--divider-color); border-radius:20px; padding:7px 12px; }
+        button[aria-pressed=true] { border-color:var(--primary-color); }
+        .plot { overflow-x:auto; padding:0 8px; }
+        svg { display:block; width:100%; min-width:550px; }
+        svg text { font:12px sans-serif; fill:var(--secondary-text-color); }
+        .grid path { stroke:var(--divider-color); }
+        .target { fill:transparent; cursor:crosshair; }
+        .target:focus { fill:var(--primary-color); fill-opacity:.15; outline:none; }
+        .legend { display:flex; flex-wrap:wrap; gap:6px 16px; margin:8px 0; }
+        footer { font-size:.9em; }
+      </style>
+      <ha-card>
+        <header><strong></strong><button type="button" aria-pressed="${combined}">Combine day and night</button></header>
+        <div class="plot">
+          <svg viewBox="0 0 865 252" role="group" aria-label="Daily electricity and estimated euro amounts">
+            <text x="36" y="17">kWh</text><text x="804" y="17">EUR</text>
+            <g class="grid">${grid}</g>${marks}
+            ${days.map((day, i) => `<rect class="target" x="${x(i)-11}" y="29" width="23" height="195" tabindex="0" data-day="${i}" aria-label="${day.date}"/>`).join("")}
+          </svg>
+        </div>
+        <footer>Bars: meter readings. Lines: estimates at current ENGIE rates${exclVat ? " excl. VAT" : ""}.
+          <div class="legend">${names.map((name, i) => `<span><b style="color:${palette[i]}">●</b> ${name}</span>`).join("")}</div>
+          <div class="detail" aria-live="polite">Hover or focus a day to see its readings and estimates.</div>
+        </footer>
+      </ha-card>`;
+    this.shadowRoot.querySelector("strong").textContent = title;
+    const toggle = this.shadowRoot.querySelector("button");
+    toggle.addEventListener("click", () => {
+      this.combined = !this.combined;
+      this.render();
+      this.shadowRoot.querySelector("button").focus();
+    });
+    const detail = this.shadowRoot.querySelector(".detail");
+    for (const target of this.shadowRoot.querySelectorAll(".target")) {
+      const index = Number(target.dataset.day);
+      const [usage, euros] = values[index];
+      const message = [days[index].date, ...names.map((name, i) =>
+        `${name}: ${usage[i] == null ? "—" : number.format(usage[i]) + " kWh"} / ${euros[i] == null ? "—" : money.format(euros[i])}`)].join(" · ");
+      target.setAttribute("aria-label", message);
+      for (const event of ["pointerenter", "focus", "click"]) {
+        target.addEventListener(event, () => { detail.textContent = message; });
+      }
+    }
+  }
+}
+
+if (!customElements.get("flemish-energy-grid-card")) {
+  customElements.define("flemish-energy-grid-card", FlemishEnergyGridCard);
+}
