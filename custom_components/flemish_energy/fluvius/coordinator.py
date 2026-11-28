@@ -57,6 +57,7 @@ class FluviusEnergyDataUpdateCoordinator(DataUpdateCoordinator[FluviusCoordinato
         self._client = client
         self._store = store
         self._statistics = statistics
+        self._bill_history_loaded = False
         self._sharing_statistics = sharing_statistics
         self._energy_sharing = energy_sharing
 
@@ -89,7 +90,17 @@ class FluviusEnergyDataUpdateCoordinator(DataUpdateCoordinator[FluviusCoordinato
             LOGGER.debug("Some Fluvius data is temporarily unavailable: %s", err)
 
         if self._statistics:
-            await self._statistics.async_update(summaries, intervals)
+            historical = []
+            if not self._bill_history_loaded:
+                try:
+                    historical = await self._client.fetch_bill_history()
+                except FluviusAuthenticationError as err:
+                    raise ConfigEntryAuthFailed(str(err)) from err
+                except FluviusApiError:
+                    LOGGER.debug("Fluvius bill history backfill temporarily unavailable", exc_info=True)
+                else:
+                    self._bill_history_loaded = bool(historical)
+            await self._statistics.async_update([*historical, *summaries], intervals)
         for summary in summaries:
             await self._store.async_process_summary(summary.day_id, summary.metrics)
 

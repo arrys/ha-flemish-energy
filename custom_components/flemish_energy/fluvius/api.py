@@ -193,6 +193,11 @@ class FluviusApiClient:
         summaries, _ = await self._fetch_summaries_and_spikes(include_spikes=False)
         return summaries
 
+    async def fetch_bill_history(self) -> list[FluviusDailySummary]:
+        token = await self._async_get_access_token()
+        payload = await self._fetch_raw_consumption(token, days_back=366)
+        return self._summaries_from_payload(payload)
+
     async def fetch_daily_summaries_with_spikes(
         self,
     ) -> tuple[
@@ -408,12 +413,12 @@ class FluviusApiClient:
         except Exception:  # noqa: BLE001 - token storage must never break auth
             LOGGER.debug("Unable to persist Fluvius tokens", exc_info=True)
 
-    async def _fetch_raw_consumption(self, access_token: str) -> list[dict[str, Any]]:
+    async def _fetch_raw_consumption(self, access_token: str, *, days_back: int | None = None) -> list[dict[str, Any]]:
         # Daily summaries must stay daily even when detailed history is enabled.
         return await self._request_history(
             access_token,
             {
-                **self._build_history_range(),
+                **self._build_history_range(days_back),
                 "granularity": DEFAULT_GRANULARITY,
             },
         )
@@ -579,17 +584,23 @@ class FluviusApiClient:
             if end.tzinfo is None:
                 end = end.replace(tzinfo=tz)
             return min(end.astimezone(tz), datetime.now(tz))
-        return datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0)
+        now = datetime.now(tz)
+        if self._meter_type == METER_TYPE_GAS:
+            boundary = now.replace(hour=GAS_DAY_START_HOUR, minute=0, second=0, microsecond=0)
+            return boundary if boundary <= now else boundary - timedelta(days=1)
+        return now.replace(hour=0, minute=0, second=0, microsecond=0)
 
     @property
     def detailed_history(self) -> bool:
         return str(self._options.get(CONF_GRANULARITY, DEFAULT_GRANULARITY)) != DEFAULT_GRANULARITY
 
-    def _build_history_range(self) -> dict[str, str]:
+    def _build_history_range(self, days_back: int | None = None) -> dict[str, str]:
         end = self.history_end
-        start = (end - timedelta(days=self.days_back)).replace(
-            hour=0, minute=0, second=0, microsecond=0
-        )
+        hour = GAS_DAY_START_HOUR if self._meter_type == METER_TYPE_GAS else 0
+        boundary = end.replace(hour=hour, minute=0, second=0, microsecond=0)
+        if boundary > end:
+            boundary -= timedelta(days=1)
+        start = boundary - timedelta(days=days_back or self.days_back)
         return {
             "historyFrom": start.isoformat(timespec="milliseconds"),
             "historyUntil": (end - timedelta(milliseconds=1)).isoformat(timespec="milliseconds"),

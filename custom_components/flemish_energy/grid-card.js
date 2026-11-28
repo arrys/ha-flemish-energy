@@ -30,9 +30,10 @@ const billTariff = {
 function estimateBill({ electricity, gas }, peaks, annualGas, fund, period = "") {
   const gasDays = new Map(gas.map(day => [day.date, day.usage[0]]));
   const selected = period ? electricity.filter(day => day.date.startsWith(period)) : electricity.slice(-30);
-  const days = selected.filter(({date, usage}) =>
-    date >= billTariff.start && date <= billTariff.end &&
-    usage.length === 4 && usage.every(Number.isFinite) && Number.isFinite(gasDays.get(date)));
+  const inTariff = selected.filter(({date}) => date >= billTariff.start && date <= billTariff.end);
+  const electricityDays = inTariff.filter(({usage}) => usage.length === 4 && usage.every(Number.isFinite));
+  const gasCount = inTariff.filter(({date}) => Number.isFinite(gasDays.get(date))).length;
+  const days = electricityDays.filter(({date}) => Number.isFinite(gasDays.get(date)));
   const latest = days.at(-1)?.date.slice(0, 7);
   const months = Object.entries(peaks).filter(([month, kw]) =>
     month <= latest && Number.isFinite(kw)).sort(([a], [b]) => a.localeCompare(b)).slice(-12);
@@ -79,7 +80,7 @@ function estimateBill({ electricity, gas }, peaks, annualGas, fund, period = "")
     ["Welcome fixed-fee discount", -g.supplierFixed * factor],
   ];
   const sum = rows => rows.reduce((total, [, amount]) => total + amount, 0);
-  return { days: days.length, latest: days.at(-1).date, averagePeak, months: months.length,
+  return { days: days.length, electricityDays: electricityDays.length, gasDays: gasCount, latest: days.at(-1).date, averagePeak, months: months.length,
     electricityRows, gasRows, electricity: sum(electricityRows), gas: sum(gasRows) };
 }
 
@@ -208,7 +209,7 @@ class FlemishEnergyGridCard extends HTMLElement {
             <div><dt>Electricity</dt><dd>${money.format(result.electricity)}</dd></div>
             <div><dt>Gas</dt><dd>${money.format(result.gas)}</dd></div>
           </dl>
-          <p class="muted">${result.days} of ${expected} complete days through ${result.latest}. Both meters must have complete readings.</p>
+          <p class="muted">${result.days} of ${expected} complete days through ${result.latest}. Electricity: ${result.electricityDays} days available. Gas: ${result.gasDays} days available.</p>
         ` : ""}
         <details ${settings ? "" : "open"}><summary>Tariff settings</summary>
         <form>
@@ -231,7 +232,7 @@ class FlemishEnergyGridCard extends HTMLElement {
           <p>Annual fees are prorated. Assumes annual electricity import up to 20,000 kWh.
             Welcome discounts are estimated and the fixed-fee discounts are prorated. Advances and account adjustments are excluded.</p>
         ` : settings && subdaily ? `
-          <p>Usage charges after welcome discounts. Fixed fees and capacity are in the bill totals.
+          <p>Usage charges after welcome discounts. Only recent published intervals are shown. Fixed fees and capacity are in the bill totals.
             ${view === "quarter" ? "Gas is published hourly." : ""}</p>
           ${intervals.length ? `<div class="intervals"><table>
             <thead><tr><th>Brussels time</th><th>Electricity</th>${view === "hour" ? "<th>Gas</th>" : ""}</tr></thead>

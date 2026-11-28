@@ -1,5 +1,9 @@
 # Release notes
 
+## v0.4.20
+
+- Backfills daily Fluvius readings for bill estimates and aligns gas history with the 06:00 gas-day boundary. Shows per-meter coverage.
+
 ## v0.4.19
 
 - Adds calendar-month and calendar-year bill estimates with ENGIE welcome discounts, plus hourly and quarter-hour usage costs.
