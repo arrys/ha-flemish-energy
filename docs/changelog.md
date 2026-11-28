@@ -1,5 +1,9 @@
 # Release notes
 
+## v0.4.15
+
+- Adds an interactive gas usage and cost chart with 7-, 30-, and 90-day ranges and gaps for missing readings or rates.
+
 ## v0.4.14
 
 - Shows Fluvius monthly import peaks and ENGIE tariff history.

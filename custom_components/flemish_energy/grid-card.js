@@ -1,11 +1,15 @@
 const labels = ["Day import", "Night import", "Day export", "Night export"];
 const colors = ["#b45309", "#f5a623", "#075985", "#38bdf8"];
 
-function summarize(days) {
+function summarize(days, gas = false) {
   const totals = { count: 0, imported: 0, exported: 0 };
   for (const { euros } of days) {
-    if (euros.length !== 4 || !euros.every(Number.isFinite)) continue;
+    if (euros.length !== (gas ? 1 : 4) || !euros.every(Number.isFinite)) continue;
     totals.count++;
+    if (gas) {
+      totals.imported += euros[0];
+      continue;
+    }
     totals.imported += euros[0] + euros[1];
     totals.exported += euros[2] + euros[3];
   }
@@ -26,10 +30,10 @@ class FlemishEnergyGridCard extends HTMLElement {
   }
 
   render() {
-    const { title, excl_vat: exclVat } = this.config;
+    const { title, excl_vat: exclVat, gas = false } = this.config;
     const days = this.config.days.slice(-this.range);
-    const combined = this.combined;
-    const names = combined ? ["Import total", "Export total"] : labels;
+    const combined = !gas && this.combined;
+    const names = gas ? ["Gas usage and cost"] : combined ? ["Import total", "Export total"] : labels;
     const palette = combined ? [colors[0], colors[2]] : colors;
     const values = days.map(({ usage, euros }) => {
       const group = series => [0, 2].map(i =>
@@ -48,7 +52,7 @@ class FlemishEnergyGridCard extends HTMLElement {
     const barWidth = Math.min(5, step / (names.length + 1));
     const tickEvery = Math.max(1, Math.ceil(days.length / 6));
     const money = new Intl.NumberFormat(undefined, { style: "currency", currency: "EUR" });
-    const totals = summarize(days);
+    const totals = summarize(days, gas);
     const amount = value => totals.count ? money.format(value) : "—";
     const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
     const grid = Array.from({ length: 5 }, (_, i) => {
@@ -89,18 +93,19 @@ class FlemishEnergyGridCard extends HTMLElement {
         footer { font-size:.9em; }
       </style>
       <ha-card>
-        <header><strong></strong><button type="button" aria-pressed="${combined}">Combine day and night</button></header>
+        <header><strong></strong>${gas ? "" : `<button class="combine" type="button" aria-pressed="${combined}">Combine day and night</button>`}</header>
         <div role="group" aria-label="Chart date range" style="padding:0 16px 8px">
           ${[7, 30, 90].map(range => `<button type="button" data-range="${range}" aria-pressed="${range === this.range}">${range} days</button>`).join(" ")}
         </div>
         <dl class="summary" aria-label="${this.range}-day estimates">
-          <div><dt>Import cost</dt><dd>${amount(totals.imported)}</dd></div>
+          <div><dt>${gas ? "Estimated gas cost" : "Import cost"}</dt><dd>${amount(totals.imported)}</dd></div>
+          ${gas ? "" : `
           <div><dt>Export compensation</dt><dd>${amount(totals.exported)}</dd></div>
-          <div><dt>Net cost</dt><dd>${amount(totals.imported - totals.exported)}</dd></div>
+          <div><dt>Net cost</dt><dd>${amount(totals.imported - totals.exported)}</dd></div>`}
         </dl>
         <p class="coverage">${totals.count} of ${this.range} days included · Estimated at recorded ENGIE rates${exclVat ? " excl. VAT" : ""}</p>
         <div class="plot">
-          <svg viewBox="0 0 865 252" role="group" aria-label="Daily electricity and estimated euro amounts">
+          <svg viewBox="0 0 865 252" role="group" aria-label="Daily energy and estimated euro amounts">
             <text x="36" y="17">kWh</text><text x="804" y="17">EUR</text>
             <g class="grid">${grid}</g>${marks}
             ${days.map((day, i) => `<rect class="target" x="${x(i)-step/2}" y="29" width="${step}" height="195" tabindex="0" data-day="${i}" aria-label="${day.date}"/>`).join("")}
@@ -112,11 +117,11 @@ class FlemishEnergyGridCard extends HTMLElement {
         </footer>
       </ha-card>`;
     this.shadowRoot.querySelector("strong").textContent = title;
-    const toggle = this.shadowRoot.querySelector("button");
-    toggle.addEventListener("click", () => {
+    const toggle = this.shadowRoot.querySelector(".combine");
+    toggle?.addEventListener("click", () => {
       this.combined = !this.combined;
       this.render();
-      this.shadowRoot.querySelector("button").focus();
+      this.shadowRoot.querySelector(".combine").focus();
     });
     const detail = this.shadowRoot.querySelector(".detail");
     for (const button of this.shadowRoot.querySelectorAll("[data-range]")) {

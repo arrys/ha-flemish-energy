@@ -18,8 +18,9 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.json import cached_json_fragment
 
 from .const import DOMAIN, ENTRY_KIND, FLUVIUS_METER, PIDPA_METER, PRICE, STATISTIC, WATER_SENSOR
-from .cost_history import daily_tariff_rates, electricity_history
+from .cost_history import daily_tariff_rates, electricity_history, gas_history
 from .estimate import day_window
+from .fluvius.const import CONF_METER_TYPE, GAS_DAY_START_HOUR, METER_TYPE_GAS
 from .electricity import (
     SERIES, TARIFF_METRICS, electricity_meter, electricity_series, engie_tariff_entities,
 )
@@ -111,6 +112,8 @@ class EnergyCostsDashboard(LovelaceConfig):
                 "column_span": 2,
                 "cards": await self._async_electricity_cards(electricity),
             })
+        if gas_cards := await self._async_gas_cards():
+            sections.append({"type": "grid", "column_span": 2, "cards": gas_cards})
         if charts:
             sections.append({
                 "type": "grid",
@@ -228,11 +231,43 @@ class EnergyCostsDashboard(LovelaceConfig):
                 })
         return cards
 
-    async def _async_tariff_history(self, entities: dict[str, str], now: datetime) -> dict:
+    async def _async_gas_cards(self) -> list[dict[str, Any]]:
+        """Build gas charts from configured Fluvius meters and matching ENGIE rates."""
+        cards = []
+        now = datetime.now(UTC)
+        for entry in self.hass.config_entries.async_entries(DOMAIN):
+            if (
+                entry.state is not ConfigEntryState.LOADED
+                or entry.data.get(ENTRY_KIND) != FLUVIUS_METER
+                or entry.data.get(CONF_METER_TYPE) != METER_TYPE_GAS
+            ):
+                continue
+            ledger = entry.runtime_data.coordinator.meter_statistics
+            if not ledger or ledger.unit != "kWh":
+                continue
+            tariffs, tax = engie_tariff_entities(self.hass, f"{DOMAIN}:{ledger.prefix}", ())
+            entity = tariffs.get(("offtake", "total_hours"))
+            rates = await self._async_tariff_history(
+                {"gas": entity} if entity else {}, now, start_hour=GAS_DAY_START_HOUR
+            )
+            cards.append({
+                "type": "custom:flemish-energy-grid-card",
+                "title": f"Gas usage and estimated cost · {entry.title}",
+                "gas": True,
+                "days": gas_history(ledger, rates.get("gas", {}), now, GAS_DAY_START_HOUR),
+                "excl_vat": bool(tax),
+                "grid_options": {"columns": "full"},
+            })
+        return cards
+
+    async def _async_tariff_history(
+        self, entities: dict[str, str], now: datetime, *, start_hour: int = 0
+    ) -> dict:
         if not entities:
             return {}
-        _, start, _ = day_window(now, 90)
-        _, end, _ = day_window(now, 0)
+        _, start, _ = day_window(now, 91 if start_hour else 90)
+        _, midnight, tomorrow = day_window(now, 0)
+        end = tomorrow if start_hour else midnight
         try:
             rows = await get_instance(self.hass).async_add_executor_job(
                 statistics_during_period, self.hass, start, end, set(entities.values()),
@@ -241,7 +276,10 @@ class EnergyCostsDashboard(LovelaceConfig):
         except (HomeAssistantError, SQLAlchemyError, ValueError):
             LOGGER.debug("Could not load ENGIE tariff history", exc_info=True)
             return {}
-        return {metric: daily_tariff_rates(rows.get(entity, [])) for metric, entity in entities.items()}
+        return {
+            metric: daily_tariff_rates(rows.get(entity, []), start_hour)
+            for metric, entity in entities.items()
+        }
 
     @staticmethod
     def _peak_content(entity: str) -> str:
