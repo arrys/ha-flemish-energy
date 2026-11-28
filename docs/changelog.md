@@ -1,5 +1,9 @@
 # Release notes
 
+## v0.4.12
+
+- Shows 30-day import cost, export compensation, net cost, and the number of complete days used.
+
 ## v0.4.11
 
 - Combines kWh and euro estimates on one interactive chart with separate axes.

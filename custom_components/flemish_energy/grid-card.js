@@ -1,6 +1,17 @@
 const labels = ["Day import", "Night import", "Day export", "Night export"];
 const colors = ["#b45309", "#f5a623", "#075985", "#38bdf8"];
 
+function summarize(days) {
+  const totals = { count: 0, imported: 0, exported: 0 };
+  for (const { euros } of days) {
+    if (euros.length !== 4 || !euros.every(Number.isFinite)) continue;
+    totals.count++;
+    totals.imported += euros[0] + euros[1];
+    totals.exported += euros[2] + euros[3];
+  }
+  return totals;
+}
+
 class FlemishEnergyGridCard extends HTMLElement {
   constructor() {
     super();
@@ -32,6 +43,8 @@ class FlemishEnergyGridCard extends HTMLElement {
     const y = (value, axis) => 223 - 190 * (value - scales[axis].low) / scales[axis].span;
     const x = index => 76 + 24 * index;
     const money = new Intl.NumberFormat(undefined, { style: "currency", currency: "EUR" });
+    const totals = summarize(days);
+    const amount = value => totals.count ? money.format(value) : "—";
     const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
     const grid = Array.from({ length: 5 }, (_, i) => {
       const row = 223 - i * 47.5;
@@ -64,10 +77,20 @@ class FlemishEnergyGridCard extends HTMLElement {
         .target { fill:transparent; cursor:crosshair; }
         .target:focus { fill:var(--primary-color); fill-opacity:.15; outline:none; }
         .legend { display:flex; flex-wrap:wrap; gap:6px 16px; margin:8px 0; }
+        .summary { display:flex; flex-wrap:wrap; gap:12px 30px; margin:0; padding:4px 16px; }
+        .summary dt, .coverage { color:var(--secondary-text-color); font-size:.85em; }
+        .summary dd { margin:4px 0 0; font-size:1.2em; font-weight:600; }
+        .coverage { padding:0 16px; }
         footer { font-size:.9em; }
       </style>
       <ha-card>
         <header><strong></strong><button type="button" aria-pressed="${combined}">Combine day and night</button></header>
+        <dl class="summary" aria-label="30-day estimates">
+          <div><dt>Import cost</dt><dd>${amount(totals.imported)}</dd></div>
+          <div><dt>Export compensation</dt><dd>${amount(totals.exported)}</dd></div>
+          <div><dt>Net cost</dt><dd>${amount(totals.imported - totals.exported)}</dd></div>
+        </dl>
+        <p class="coverage">${totals.count} of 30 days included · Estimated at current ENGIE rates${exclVat ? " excl. VAT" : ""}</p>
         <div class="plot">
           <svg viewBox="0 0 865 252" role="group" aria-label="Daily electricity and estimated euro amounts">
             <text x="36" y="17">kWh</text><text x="804" y="17">EUR</text>
