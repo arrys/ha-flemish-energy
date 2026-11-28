@@ -44,3 +44,14 @@ remove_backfill_jump:
       required: true
       selector:
         object: {}
+
+sync_native_energy:
+  name: Sync Fluvius sources to Energy
+  description: Previews or configures the native Energy dashboard to use timestamped Fluvius readings.
+  fields:
+    apply:
+      name: Apply changes
+      description: Saves the proposed sources when selected. Otherwise returns a preview.
+      default: false
+      selector:
+        boolean: {}

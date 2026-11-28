@@ -14,6 +14,7 @@ from .const import DOMAIN, ENTRY_KIND, FLUVIUS_METER, PIDPA_METER
 from .dashboard import async_add_dashboard_source, async_remove_dashboard_source
 from .engie_history import async_register_engie_history
 from .fluvius import async_setup_entry as async_setup_meter
+from .native_energy import async_register_native_energy
 from .statistics_repair import async_register_statistics_repair
 
 
@@ -23,7 +24,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     await hass.http.async_register_static_paths([
         StaticPathConfig(url, str(Path(__file__).with_name("grid-card.js")), False)
     ])
-    add_extra_js_url(hass, f"{url}?v=0.4.38")
+    add_extra_js_url(hass, f"{url}?v=0.4.39")
 
     async def async_read_bill_history(call: ServiceCall) -> dict:
         user_id = call.context.user_id
@@ -62,6 +63,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
     )
     async_register_engie_history(hass)
     async_register_statistics_repair(hass)
+    async_register_native_energy(hass)
     return True
 
 

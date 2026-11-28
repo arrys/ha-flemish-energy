@@ -1,5 +1,9 @@
 # Release notes
 
+## v0.4.39
+
+- Adds an administrator action to connect Home Assistant Energy to the same dated Fluvius meter readings as Energy & Costs.
+
 ## v0.4.38
 
 - Handles empty date ranges in usage cards and keeps archive backfills out of the live cumulative sensors. Adds an administrator action for correcting a verified Recorder jump.
