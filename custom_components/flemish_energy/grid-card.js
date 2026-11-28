@@ -29,7 +29,8 @@ const billTariff = {
 
 function estimateBill({ electricity, gas }, peaks, annualGas, fund, period) {
   const gasDays = new Map(gas.map(day => [day.date, day.usage[0]]));
-  const selected = electricity.filter(day => day.date.startsWith(period));
+  const selected = electricity.filter(({date}) => typeof period === "string"
+    ? date.startsWith(period) : date >= period.start && date <= period.end);
   const inTariff = selected.filter(({date}) => date >= billTariff.start && date <= billTariff.end);
   const electricityDays = inTariff.filter(({usage}) => usage.length === 4 && usage.every(Number.isFinite));
   const gasCount = inTariff.filter(({date}) => Number.isFinite(gasDays.get(date))).length;
@@ -144,35 +145,51 @@ function usagePrice(fuel, usage, annualGas) {
     : day * (g.energy + gasNetwork + g.contribution + g.exciseLow * lowShare + g.exciseHigh * (1 - lowShare) - .0133);
 }
 
-function monthlyPoints(days, year, average) {
-  return Array.from({length: 12}, (_, index) => {
-    const date = year + "-" + String(index + 1).padStart(2, "0");
-    const month = days.filter(day => day.date.startsWith(date));
-    const aggregate = (key, means = false) => days[0][key].map((_, i) => {
-      const values = month.map(day => day[key][i]).filter(Number.isFinite);
-      if (!values.length) return null;
-      return values.reduce((sum, value) => sum + value, 0) / (means ? values.length : 1);
+const periodEvents = new EventTarget();
+const selectedPeriods = new Map();
+const DAY_MS = 86400000;
+
+function isoDay(date, hass) {
+  const timeZone = hass.locale?.time_zone === "local"
+    ? globalThis.__haNativeTimeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone
+    : hass.config?.time_zone;
+  return new Intl.DateTimeFormat("en-CA", {timeZone, year: "numeric", month: "2-digit", day: "2-digit"})
+    .format(date);
+}
+
+function calendarRange(start, end) {
+  if (!start || !end || end < start) return null;
+  const count = (Date.parse(end) - Date.parse(start)) / DAY_MS + 1;
+  const [year, month] = start.split("-").map(Number);
+  const monthEnd = new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10);
+  if (start === end) return {start, end, count, view: "day", selection: start};
+  if (start.endsWith("-01-01") && end === year + "-12-31") {
+    return {start, end, count, view: "year", selection: String(year)};
+  }
+  if (start.endsWith("-01") && end === monthEnd) {
+    return {start, end, count, view: "month", selection: start.slice(0, 7)};
+  }
+  return {start, end, count, view: "range", selection: undefined};
+}
+
+function rangePoints(days, range, sample, average) {
+  if (!range || !sample) return [];
+  const monthly = range.count > 92;
+  const buckets = new Map();
+  for (let time = Date.parse(range.start); time <= Date.parse(range.end);) {
+    const date = new Date(time);
+    const key = date.toISOString().slice(0, monthly ? 7 : 10);
+    buckets.set(key, []);
+    time = monthly ? Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 1) : time + DAY_MS;
+  }
+  for (const day of days) buckets.get(day.date.slice(0, monthly ? 7 : 10))?.push(day);
+  return [...buckets].map(([date, points]) => {
+    const aggregate = (key, means) => sample[key].map((_, i) => {
+      const values = points.map(day => day[key][i]).filter(Number.isFinite);
+      return values.length ? values.reduce((sum, value) => sum + value, 0) / (means ? values.length : 1) : null;
     });
     return {date, usage: aggregate("usage", average), euros: aggregate("euros")};
   });
-}
-
-function monthPoints(days, month, sample) {
-  const [year, number] = month.split("-").map(Number);
-  const count = new Date(Date.UTC(year, number, 0)).getUTCDate();
-  const published = new Map(days.map(day => [day.date, day]));
-  return Array.from({length: count}, (_, index) => {
-    const date = month + "-" + String(index + 1).padStart(2, "0");
-    return published.get(date) ?? {date, usage: sample.usage.map(() => null), euros: sample.euros.map(() => null)};
-  });
-}
-
-const periodEvents = new EventTarget();
-const selectedPeriods = new Map();
-const calendarViews = {year: "Year", month: "Month", day: "Day"};
-
-function periodFromDate(view, date) {
-  return {view, date, selection: date?.slice(0, {year: 4, month: 7, day: 10}[view])};
 }
 
 class FlemishEnergyGridCard extends HTMLElement {
@@ -181,106 +198,58 @@ class FlemishEnergyGridCard extends HTMLElement {
     this.attachShadow({ mode: "open" });
     this.combined = false;
     this.onPeriodChange = event => {
-      if (event.detail === this.config?.period_scope && !this.config.period_selector) this.render();
+      if (event.detail === this.config?.period_scope) this.render();
     };
   }
 
   setConfig(config) {
     this.config = config;
+    this.watchEnergyPeriod();
     this.render();
   }
 
   connectedCallback() {
     periodEvents.addEventListener("change", this.onPeriodChange);
+    this.watchEnergyPeriod();
     if (this.config) this.render();
   }
 
   disconnectedCallback() {
     periodEvents.removeEventListener("change", this.onPeriodChange);
+    clearInterval(this.periodTimer);
+    this.periodTimer = undefined;
   }
 
   get calendarPeriod() {
-    return selectedPeriods.get(this.config.period_scope) ?? {view: "year", selection: undefined};
+    return selectedPeriods.get(this.config.period_scope);
   }
 
-  renderPeriodSelector() {
-    const scope = this.config.period_scope;
-    const dates = this.config.period_selector;
-    const first = dates[0];
-    const last = dates.at(-1);
-    const current = this.calendarPeriod;
-    const date = current.date >= first && current.date <= last ? current.date : last;
-    const publish = (view, chosen) => {
-      selectedPeriods.set(scope, periodFromDate(view, chosen));
-      periodEvents.dispatchEvent(new CustomEvent("change", {detail: scope}));
-    };
-    if (current.date !== date) {
-      selectedPeriods.set(scope, periodFromDate(current.view, date));
-      queueMicrotask(() => periodEvents.dispatchEvent(new CustomEvent("change", {detail: scope})));
-    }
+  watchEnergyPeriod() {
+    if (!this.isConnected || !this.config?.period_bridge || this.periodTimer) return;
+    // The native Energy card owns its collection and refreshes it asynchronously.
+    // Read its dates independently of Energy statistics availability.
+    this.periodTimer = setInterval(() => this.syncEnergyPeriod(), 200);
+    this.syncEnergyPeriod();
+  }
 
-    const nativeInput = this.hassData && customElements.get("ha-date-input");
-    const nativeSelector = this.hassData && !nativeInput && customElements.get("ha-selector");
-    const pickerTag = nativeInput ? "ha-date-input" : nativeSelector ? "ha-selector" : "input";
-    this.shadowRoot.innerHTML = `
-      <style>
-        section { padding: 16px; display: flex; align-items: center; gap: 10px 16px; flex-wrap: wrap; }
-        .modes { display: inline-flex; gap: 4px; flex-wrap: wrap; }
-        button, input { font: inherit; color: var(--primary-text-color); background: var(--card-background-color);
-          border: 1px solid var(--divider-color); padding: 7px 12px; border-radius: 8px; }
-        button { cursor: pointer; }
-        button[aria-pressed=true] { border-color: var(--primary-color); color: var(--primary-color); }
-        .date { min-width: 10rem; max-width: 100%; }
-      </style>
-      <ha-card><section>
-        <div class="modes" role="group" aria-label="Period">
-          ${Object.entries(calendarViews).map(([view, label]) => `<button type="button"
-            data-view="${view}" aria-pressed="${view === current.view}">${label}</button>`).join("")}
-        </div>
-        ${date ? pickerTag === "input"
-          ? '<input class="date" type="date" aria-label="Select date">'
-          : `<${pickerTag} class="date"></${pickerTag}>`
-          : "<span>No published readings</span>"}
-      </section></ha-card>`;
-    const pick = this.shadowRoot.querySelector(".date");
-    if (!pick) return;
-    pick.value = date;
-    if (nativeInput) {
-      pick.locale = this.hassData.locale;
-      pick.accessibleLabel = "Select date";
-    }
-    if (nativeSelector) {
-      pick.hass = this.hassData;
-      pick.selector = {date: {}};
-      pick.label = "Date";
-    }
-    if (!nativeSelector) {
-      pick.min = first;
-      pick.max = last;
-    }
-    pick.addEventListener(pickerTag === "input" ? "change" : "value-changed", event => {
-      const chosen = pickerTag === "input" ? pick.value : event.detail.value;
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(chosen) || chosen < first || chosen > last) {
-        pick.value = this.calendarPeriod.date;
-        return;
-      }
-      publish(this.calendarPeriod.view, chosen);
-    });
-    const buttons = this.shadowRoot.querySelectorAll("[data-view]");
-    for (const button of buttons) {
-      button.addEventListener("click", () => {
-        publish(button.dataset.view, this.calendarPeriod.date);
-        for (const mode of buttons) {
-          mode.setAttribute("aria-pressed", String(mode === button));
-        }
-      });
+  syncEnergyPeriod() {
+    const scope = this.config.period_scope;
+    const hass = this.hassData;
+    const collection = hass?.connection?.["_" + scope];
+    if (!collection?.start) return;
+    const range = calendarRange(isoDay(collection.start, hass), isoDay(collection.end ?? new Date(), hass));
+    const current = this.calendarPeriod;
+    if (range && (range.start !== current?.start || range.end !== current?.end)) {
+      selectedPeriods.set(scope, range);
+      periodEvents.dispatchEvent(new CustomEvent("change", {detail: scope}));
     }
   }
 
   set hass(hass) {
-    const firstHass = !this.hassData;
-    this.hassData = hass;
-    if (this.config?.period_selector && firstHass) this.render();
+    if (this.config?.period_bridge) {
+      this.hassData = hass;
+      this.syncEnergyPeriod();
+    }
     const entity = this.config?.peak_entity;
     if (!entity) return;
     const state = hass.states[entity];
@@ -295,20 +264,19 @@ class FlemishEnergyGridCard extends HTMLElement {
     const money = new Intl.NumberFormat(undefined, { style: "currency", currency: "EUR" });
     const peaks = this.peakState?.attributes?.monthly_peaks_kw ?? {};
     const bill = this.config.bill;
-    const {view, selection} = this.calendarPeriod;
+    const range = this.calendarPeriod;
+    const {view, selection} = range ?? {};
     const annualGas = settings?.annualGas ?? 0;
-    const result = settings && (view === "year" || view === "month") && selection
-      ? estimateBill(bill, peaks, annualGas, settings.fund, selection) : null;
+    const result = settings && range && view !== "day"
+      ? estimateBill(bill, peaks, annualGas, settings.fund, range) : null;
     const latestDay = bill.electricity.findLast(day => day.usage.every(Number.isFinite))?.date;
-    const forecast = result && latestDay?.startsWith(selection)
+    const forecast = result && (view === "month" || view === "year") && latestDay?.startsWith(selection)
       ? forecastBill(bill, peaks, annualGas, settings.fund, view === "month" ? selection : undefined) : null;
     const daily = settings && view === "day" && selection >= billTariff.start && selection <= billTariff.end ? {
       electricity: usagePrice("electricity", bill.electricity.find(day => day.date === selection)?.usage, annualGas),
       gas: usagePrice("gas", bill.gas.find(day => day.date === selection)?.usage, annualGas),
     } : null;
-    const expected = selection ? view === "year"
-      ? (Date.UTC(Number(selection) + 1, 0, 1) - Date.UTC(Number(selection), 0, 1)) / 86400000
-      : new Date(Date.UTC(Number(selection.slice(0, 4)), Number(selection.slice(5)), 0)).getUTCDate() : 0;
+    const expected = range?.count ?? 0;
     const amount = value => value == null ? "—" : money.format(value);
     const details = rows => rows.filter(([, amount]) => amount !== 0)
       .map(([label, amount]) => `<div><span>${label}</span><span>${money.format(amount)}</span></div>`).join("");
@@ -452,10 +420,6 @@ class FlemishEnergyGridCard extends HTMLElement {
   }
 
   render() {
-    if (this.config.period_selector) {
-      this.renderPeriodSelector();
-      return;
-    }
     if (this.config.bill) {
       this.renderBill();
       return;
@@ -466,12 +430,10 @@ class FlemishEnergyGridCard extends HTMLElement {
     }
     const { title, excl_vat: exclVat, gas = false, series, unit = "kWh", average = false } = this.config;
     const history = this.config.days;
-    const {view, selection} = this.calendarPeriod;
-    const selectedDays = selection ? history.filter(({date}) => date.startsWith(selection)) : [];
+    const range = this.calendarPeriod;
+    const selectedDays = range ? history.filter(({date}) => date >= range.start && date <= range.end) : [];
     const hasReadings = selectedDays.some(({usage}) => usage.some(Number.isFinite));
-    let days = selectedDays;
-    if (hasReadings && view === "year") days = monthlyPoints(selectedDays, selection, average);
-    if (hasReadings && view === "month") days = monthPoints(selectedDays, selection, history[0]);
+    const days = hasReadings ? rangePoints(selectedDays, range, history[0], average) : [];
     const combined = !series && !gas && this.combined;
     const names = series ?? (gas ? ["Gas usage and cost"] : combined ? ["Import total", "Export total"] : labels);
     const palette = combined ? [colors[0], colors[2]] : colors;

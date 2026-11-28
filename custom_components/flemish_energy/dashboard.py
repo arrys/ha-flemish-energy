@@ -165,21 +165,17 @@ class EnergyCostsDashboard(LovelaceConfig):
             card for section in sections for card in section["cards"]
             if "bill" in card or "days" in card
         ]
-        available_dates = sorted({
-            point["date"]
-            for card in period_cards
-            for point in card.get("days", ())
-            if any(value is not None for value in point["usage"])
-        })
         if period_cards:
+            collection = f"energy_{self.url_path}"
             for card in period_cards:
-                card["period_scope"] = self.url_path
+                card["period_scope"] = collection
+            period_cards[0]["period_bridge"] = True
             sections.insert(0, {
                 "type": "grid", "column_span": 2,
                 "cards": [{
-                    "type": "custom:flemish-energy-grid-card",
-                    "period_selector": available_dates,
-                    "period_scope": self.url_path,
+                    "type": "energy-date-selection",
+                    "collection_key": collection,
+                    "disable_compare": True,
                     "grid_options": {"columns": "full"},
                 }],
             })

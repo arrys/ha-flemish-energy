@@ -1,5 +1,9 @@
 # Release notes
 
+## v0.4.36
+
+- Uses the native Home Assistant Energy date-range card with navigation arrows and applies its inclusive range across bill and usage panels.
+
 ## v0.4.35
 
 - Replaces the period list with a date picker and keeps Year, Month and Day modes on the shared control.
