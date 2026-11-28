@@ -1,5 +1,9 @@
 # Release notes
 
+## v0.4.24
+
+- Shows an upcoming 30-day forecast in the rolling view and reserves the year-end total for the yearly view.
+
 ## v0.4.23
 
 - Shows month-end and year-end bill forecasts using recent consumption and comparable prior-year readings when available.
