@@ -62,6 +62,7 @@ def async_register_native_energy(hass):
             }
             if not gas:
                 source["stat_energy_to"] = f"{prefix}_injection_total"
+                source["cost_adjustment_day"] = 0
             meters.append((entry, prefix, source))
 
         if not meters:

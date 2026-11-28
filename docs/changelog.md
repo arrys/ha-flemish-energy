@@ -1,5 +1,9 @@
 # Release notes
 
+## v0.4.40
+
+- Supplies the required grid cost-adjustment field when configuring native Energy.
+
 ## v0.4.39
 
 - Adds an administrator action to connect Home Assistant Energy to the same dated Fluvius meter readings as Energy & Costs.
