@@ -346,7 +346,7 @@ class FlemishEnergyGridCard extends HTMLElement {
             <div><dt>Gas</dt><dd>${amount(daily.gas)}</dd></div>
           </dl>
           <p class="muted">Daily usage after discounts. Gas days start at 06:00. Fixed fees and capacity are included in Month and Year.</p>
-        ` : `<p>${settings ? "Waiting for complete meter readings and a published monthly peak." :
+        ` : `<p>${settings ? "No complete bill data for the selected period." :
           "Select this tariff only if it matches your contract and network area."}</p>`}
       </section></ha-card>`;
     const form = this.shadowRoot.querySelector("form");
@@ -517,7 +517,8 @@ class FlemishEnergyGridCard extends HTMLElement {
         </footer>
       </ha-card>`;
     this.shadowRoot.querySelector("strong").textContent = title;
-    this.shadowRoot.querySelector(".unit").textContent = unit;
+    const unitLabel = this.shadowRoot.querySelector(".unit");
+    if (unitLabel) unitLabel.textContent = unit;
     const toggle = this.shadowRoot.querySelector(".combine");
     toggle?.addEventListener("click", () => {
       this.combined = !this.combined;
