@@ -1,5 +1,9 @@
 # Release notes
 
+## v0.4.16
+
+- Replaces the monthly electricity peak table with a 12-month Fluvius bar chart.
+
 ## v0.4.15
 
 - Adds an interactive gas usage and cost chart with 7-, 30-, and 90-day ranges and gaps for missing readings or rates.
