@@ -98,7 +98,7 @@ class FlemishEnergyGridCard extends HTMLElement {
           <div><dt>Export compensation</dt><dd>${amount(totals.exported)}</dd></div>
           <div><dt>Net cost</dt><dd>${amount(totals.imported - totals.exported)}</dd></div>
         </dl>
-        <p class="coverage">${totals.count} of ${this.range} days included · Estimated at current ENGIE rates${exclVat ? " excl. VAT" : ""}</p>
+        <p class="coverage">${totals.count} of ${this.range} days included · Estimated at recorded ENGIE rates${exclVat ? " excl. VAT" : ""}</p>
         <div class="plot">
           <svg viewBox="0 0 865 252" role="group" aria-label="Daily electricity and estimated euro amounts">
             <text x="36" y="17">kWh</text><text x="804" y="17">EUR</text>
@@ -106,7 +106,7 @@ class FlemishEnergyGridCard extends HTMLElement {
             ${days.map((day, i) => `<rect class="target" x="${x(i)-step/2}" y="29" width="${step}" height="195" tabindex="0" data-day="${i}" aria-label="${day.date}"/>`).join("")}
           </svg>
         </div>
-        <footer>Bars: meter readings. Lines: estimates at current ENGIE rates${exclVat ? " excl. VAT" : ""}.
+        <footer>Bars: meter readings. Lines: estimates using the day's average recorded ENGIE rates. Missing rate history leaves gaps.
           <div class="legend">${names.map((name, i) => `<span><b style="color:${palette[i]}">●</b> ${name}</span>`).join("")}</div>
           <div class="detail" aria-live="polite">Hover or focus a day to see its readings and estimates.</div>
         </footer>

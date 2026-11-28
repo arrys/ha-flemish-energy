@@ -1,5 +1,10 @@
 # Release notes
 
+## v0.4.14
+
+- Shows Fluvius monthly import peaks and ENGIE tariff history.
+- Prices past electricity readings using the recorded daily tariffs, leaving gaps for dates without rate history.
+
 ## v0.4.13
 
 - Adds 7-, 30-, and 90-day ranges for the electricity chart and its complete-day totals.
