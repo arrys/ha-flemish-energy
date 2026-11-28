@@ -156,9 +156,32 @@ class EnergyCostsDashboard(LovelaceConfig):
             sections.append({
                 "type": "grid",
                 "cards": [
-                    {"type": "heading", "heading": "Water usage · 30 days", "icon": WATER_ICON},
+                    {"type": "heading", "heading": "Water usage", "icon": WATER_ICON},
                     *water_cards,
                 ],
+            })
+
+        period_cards = [
+            card for section in sections for card in section["cards"]
+            if "bill" in card or "days" in card
+        ]
+        available_dates = sorted({
+            point["date"]
+            for card in period_cards
+            for point in card.get("days", ())
+            if any(value is not None for value in point["usage"])
+        })
+        if period_cards:
+            for card in period_cards:
+                card["period_scope"] = self.url_path
+            sections.insert(0, {
+                "type": "grid", "column_span": 2,
+                "cards": [{
+                    "type": "custom:flemish-energy-grid-card",
+                    "period_selector": available_dates,
+                    "period_scope": self.url_path,
+                    "grid_options": {"columns": "full"},
+                }],
             })
 
         return {

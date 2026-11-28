@@ -1,5 +1,9 @@
 # Release notes
 
+## v0.4.34
+
+- Adds one shared Year, Month and Day selector for the total bill, usage and tariff history.
+
 ## v0.4.33
 
 - Keeps the total bill card visible when ENGIE tariff history is available.
