@@ -17,6 +17,7 @@ class FlemishEnergyGridCard extends HTMLElement {
     super();
     this.attachShadow({ mode: "open" });
     this.combined = false;
+    this.range = 30;
   }
 
   setConfig(config) {
@@ -25,7 +26,8 @@ class FlemishEnergyGridCard extends HTMLElement {
   }
 
   render() {
-    const { days, title, excl_vat: exclVat } = this.config;
+    const { title, excl_vat: exclVat } = this.config;
+    const days = this.config.days.slice(-this.range);
     const combined = this.combined;
     const names = combined ? ["Import total", "Export total"] : labels;
     const palette = combined ? [colors[0], colors[2]] : colors;
@@ -41,7 +43,10 @@ class FlemishEnergyGridCard extends HTMLElement {
       return { low, span: high - low || 1 };
     });
     const y = (value, axis) => 223 - 190 * (value - scales[axis].low) / scales[axis].span;
-    const x = index => 76 + 24 * index;
+    const step = 710 / days.length;
+    const x = index => 65 + step * (index + .5);
+    const barWidth = Math.min(5, step / (names.length + 1));
+    const tickEvery = Math.max(1, Math.ceil(days.length / 6));
     const money = new Intl.NumberFormat(undefined, { style: "currency", currency: "EUR" });
     const totals = summarize(days);
     const amount = value => totals.count ? money.format(value) : "—";
@@ -52,7 +57,7 @@ class FlemishEnergyGridCard extends HTMLElement {
     }).join("");
     const marks = values.map(([usage, euros], index) => {
       const bars = usage.map((value, i) => value == null ? "" :
-        `<rect x="${x(index) + i*4 - 7}" y="${Math.min(y(value, 0), y(0, 0))}" width="4" height="${Math.max(1, Math.abs(y(value, 0)-y(0, 0)))}" fill="${palette[i]}" opacity=".55"/>`).join("");
+        `<rect x="${x(index) + (i - names.length / 2)*barWidth}" y="${Math.min(y(value, 0), y(0, 0))}" width="${barWidth}" height="${Math.max(1, Math.abs(y(value, 0)-y(0, 0)))}" fill="${palette[i]}" opacity=".55"/>`).join("");
       const lines = euros.map((value, i) => {
         if (value == null) return "";
         const previous = values[index - 1]?.[1][i];
@@ -60,7 +65,7 @@ class FlemishEnergyGridCard extends HTMLElement {
           `<path d="M${x(index-1)} ${y(previous, 1)}L${x(index)} ${y(value, 1)}" stroke="${palette[i]}" stroke-width="2" fill="none"/>`;
         return segment + `<circle cx="${x(index)}" cy="${y(value, 1)}" r="2.5" fill="${palette[i]}"/>`;
       }).join("");
-      const date = index % 5 === 0 || index === 29
+      const date = index % tickEvery === 0 && (index === 0 || days.length - 1 - index >= tickEvery / 2) || index === days.length - 1
         ? `<text x="${x(index)}" y="245" text-anchor="middle">${days[index].date.slice(5)}</text>` : "";
       return bars + lines + date;
     }).join("");
@@ -85,17 +90,20 @@ class FlemishEnergyGridCard extends HTMLElement {
       </style>
       <ha-card>
         <header><strong></strong><button type="button" aria-pressed="${combined}">Combine day and night</button></header>
-        <dl class="summary" aria-label="30-day estimates">
+        <div role="group" aria-label="Chart date range" style="padding:0 16px 8px">
+          ${[7, 30, 90].map(range => `<button type="button" data-range="${range}" aria-pressed="${range === this.range}">${range} days</button>`).join(" ")}
+        </div>
+        <dl class="summary" aria-label="${this.range}-day estimates">
           <div><dt>Import cost</dt><dd>${amount(totals.imported)}</dd></div>
           <div><dt>Export compensation</dt><dd>${amount(totals.exported)}</dd></div>
           <div><dt>Net cost</dt><dd>${amount(totals.imported - totals.exported)}</dd></div>
         </dl>
-        <p class="coverage">${totals.count} of 30 days included · Estimated at current ENGIE rates${exclVat ? " excl. VAT" : ""}</p>
+        <p class="coverage">${totals.count} of ${this.range} days included · Estimated at current ENGIE rates${exclVat ? " excl. VAT" : ""}</p>
         <div class="plot">
           <svg viewBox="0 0 865 252" role="group" aria-label="Daily electricity and estimated euro amounts">
             <text x="36" y="17">kWh</text><text x="804" y="17">EUR</text>
             <g class="grid">${grid}</g>${marks}
-            ${days.map((day, i) => `<rect class="target" x="${x(i)-11}" y="29" width="23" height="195" tabindex="0" data-day="${i}" aria-label="${day.date}"/>`).join("")}
+            ${days.map((day, i) => `<rect class="target" x="${x(i)-step/2}" y="29" width="${step}" height="195" tabindex="0" data-day="${i}" aria-label="${day.date}"/>`).join("")}
           </svg>
         </div>
         <footer>Bars: meter readings. Lines: estimates at current ENGIE rates${exclVat ? " excl. VAT" : ""}.
@@ -111,6 +119,13 @@ class FlemishEnergyGridCard extends HTMLElement {
       this.shadowRoot.querySelector("button").focus();
     });
     const detail = this.shadowRoot.querySelector(".detail");
+    for (const button of this.shadowRoot.querySelectorAll("[data-range]")) {
+      button.addEventListener("click", () => {
+        this.range = Number(button.dataset.range);
+        this.render();
+        this.shadowRoot.querySelector(`[data-range="${this.range}"]`).focus();
+      });
+    }
     for (const target of this.shadowRoot.querySelectorAll(".target")) {
       const index = Number(target.dataset.day);
       const [usage, euros] = values[index];

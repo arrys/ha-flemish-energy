@@ -10,7 +10,7 @@ METRICS = ("consumption_high", "consumption_low", "injection_high", "injection_l
 def electricity_history(ledger, rates: dict[str, float], now: datetime) -> list[dict]:
     """Price days covered by the original meter readings."""
     days = []
-    for offset in range(30, 0, -1):
+    for offset in range(90, 0, -1):
         day, start, end = day_window(now, offset)
         numbers = ledger.published_electricity_day(start, end)
         if numbers and offset <= ELECTRICITY_PUBLICATION_GRACE_DAYS and (

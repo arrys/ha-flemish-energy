@@ -1,5 +1,9 @@
 # Release notes
 
+## v0.4.13
+
+- Adds 7-, 30-, and 90-day ranges for the electricity chart and its complete-day totals.
+
 ## v0.4.12
 
 - Shows 30-day import cost, export compensation, net cost, and the number of complete days used.

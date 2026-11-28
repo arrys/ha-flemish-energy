@@ -169,7 +169,7 @@ class EnergyCostsDashboard(LovelaceConfig):
             LOGGER.debug("Could not discover related electricity statistics", exc_info=True)
 
         cards: list[dict[str, Any]] = [
-            {"type": "heading", "heading": "Electricity · 30 days", "icon": ICON},
+            {"type": "heading", "heading": "Electricity", "icon": ICON},
         ]
         for meter, entries in meters.items():
             meter_id = meter.split(":", 1)[1].split("_electricity_", 1)[0]
